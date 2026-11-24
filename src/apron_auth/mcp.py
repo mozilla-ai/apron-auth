@@ -23,6 +23,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from enum import Enum, unique
 from typing import Any, Generic, NamedTuple, TypeVar, assert_never
 from urllib.parse import ParseResult, unquote, urljoin, urlparse, urlsplit, urlunsplit
@@ -169,6 +170,45 @@ class _FetchedMetadata(NamedTuple, Generic[_Declares]):
 
     document: dict[str, Any]
     must_declare: _Declares
+
+
+@unique
+class _UnusableRegistration(Enum):
+    """Each member is one statement a registration response makes that this library cannot use.
+
+    A member's value is what the error reports the response states, after the subject.
+    """
+
+    AUTH_METHOD = "a client authentication method this library cannot perform"
+    CLIENT_ID = "no usable client_id"
+    CLIENT_SECRET = "a client secret this library cannot use"  # pragma: allowlist secret
+    CONTRADICTED_SECRET = (
+        "a client authentication method that contradicts the secret it issued"  # pragma: allowlist secret
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _StatedRegistration:
+    """The credentials a registration response issued, each narrowed to a type this library can use.
+
+    A registration response is the only place a client secret reaches this library unwrapped, and the
+    other side writes the body around it.
+
+    NOTE: Each member the other side wrote states nothing in a repr, and this is no sequence, because a
+    server may echo its secret into any member of that body. The client identifier is no credential and
+    is held as a plain string, so suppressing the secret alone would still state one echoed there.
+
+    Attributes:
+        auth_method: The token-endpoint authentication method the response registered for this client,
+            or ``None`` where it registered none. This library narrowed it from what the response
+            stated, so it states nothing the other side wrote.
+        client_id: The client identifier the response issued.
+        client_secret: The secret the response issued, or ``None`` where it issued none.
+    """
+
+    auth_method: TokenEndpointAuthMethod | None
+    client_id: str = field(repr=False)
+    client_secret: SecretStr | None = field(repr=False)
 
 
 async def discover(
@@ -451,7 +491,8 @@ async def register_client(
     It is authoritative for this client and may differ from the requested method.
     The URL is validated (HTTPS, no userinfo, host not blocked as non-public, ``url_validator``) and the
     request goes through ``transport_factory`` when supplied.
-    An error never echoes the response body, which carries the issued secret.
+    An error never echoes the response body, which carries the issued secret, and no frame local on its
+    traceback states the secret either.
 
     Args:
         registration_url: The authorization server's registration endpoint.
@@ -534,19 +575,21 @@ async def register_client(
             msg = f"client registration failed: {status.description}"
             raise McpRegistrationError(msg, kind=status.kind)
         try:
-            data = decode_json_body(answer.body)
+            # NOTE: The body is read inside the try so it is bound to no local of this frame. The
+            # reader raises nothing, so every error caught here is the decoder's.
+            stated = _stated_registration(decode_json_body(answer.body))
         except ValueError:
-            data = None
+            stated = None
             failure = "client registration returned a response that could not be read"
         else:
             failure = None
     # NOTE: This raise stays outside the except block, so the error carries no context.
     if failure is not None:
         raise McpRegistrationError(failure, kind=FailureKind.REFUSED)
-    if not isinstance(data, dict):
+    if stated is None:
         msg = "client registration returned an unexpected response"
         raise McpRegistrationError(msg, kind=FailureKind.REFUSED)
-    return _issued_registration(data)
+    return _issued_registration(stated)
 
 
 def cimd_client_id(url: str) -> str:
@@ -715,55 +758,28 @@ def _declares_a_usable_service(document: dict[str, Any], must_declare: str) -> b
     return True
 
 
-def _issued_registration(document: dict[str, Any]) -> ClientRegistration:
-    """Return the client registration a decoded registration response issued.
+def _issued_registration(stated: _StatedRegistration | _UnusableRegistration) -> ClientRegistration:
+    """Return the client registration a registration response issued.
 
     A credential the response states must be one this library can present, so a refusal here discards the
     credentials the authorization server issued and leaves its registration standing.
 
     Args:
-        document: The decoded registration response.
+        stated: The credentials the response issued, or the statement this library cannot use.
 
     Returns:
         The registration the response issued.
 
     Raises:
-        McpRegistrationError: If the response states no usable client identifier, states a client secret that
-            is no string, states a token-endpoint authentication method this library cannot perform, or states
-            a method that contradicts the secret.
+        McpRegistrationError: If the response states anything this library cannot use.
     """
-    client_id = document.get("client_id")
-    if not isinstance(client_id, str) or not client_id:
-        msg = "client registration states no usable client_id, so the issued credentials were discarded"
+    if isinstance(stated, _UnusableRegistration):
+        msg = f"client registration states {stated.value}, so the issued credentials were discarded"
         raise McpRegistrationError(msg, kind=FailureKind.REFUSED)
-    client_secret = document.get("client_secret")
-    if client_secret is not None and not isinstance(client_secret, str):
-        msg = (
-            "client registration states a client secret this library cannot use, "
-            "so the issued credentials were discarded"
-        )
-        raise McpRegistrationError(msg, kind=FailureKind.REFUSED)
-    secret = SecretStr(client_secret) if client_secret is not None else None
-    stated_method = document.get("token_endpoint_auth_method")
-    registered_method = None
-    if stated_method is not None:
-        registered_method = _stated_auth_method(stated_method)
-        if registered_method is None:
-            msg = (
-                "client registration states a client authentication method this library cannot perform, "
-                "so the issued credentials were discarded"
-            )
-            raise McpRegistrationError(msg, kind=FailureKind.REFUSED)
-        if not _secret_agrees(registered_method, secret):
-            msg = (
-                "client registration states a client authentication method that contradicts the secret it "
-                "issued, so the issued credentials were discarded"
-            )
-            raise McpRegistrationError(msg, kind=FailureKind.REFUSED)
     return ClientRegistration(
-        client_id=client_id,
-        client_secret=secret,
-        token_endpoint_auth_method=registered_method,
+        client_id=stated.client_id,
+        client_secret=stated.client_secret,
+        token_endpoint_auth_method=stated.auth_method,
     )
 
 
@@ -783,6 +799,42 @@ def _stated_auth_method(value: object) -> TokenEndpointAuthMethod | None:
         return TokenEndpointAuthMethod(value)
     except ValueError:
         return None
+
+
+def _stated_registration(body: object) -> _StatedRegistration | _UnusableRegistration | None:
+    """Return the credentials a decoded registration response issued, each narrowed to a usable type.
+
+    This decides every statement the response makes that this library cannot use, so credentials come
+    back only from a response that is wholly usable. A response stating more than one unusable member
+    is reported for the first of them: the client identifier, then the secret, then the method, then a
+    method that contradicts the secret.
+
+    NOTE: This must raise nothing. Its frame holds the body and the string the response stated, and a
+    frame that raises is on a traceback, whose locals an error reporter records.
+
+    Args:
+        body: The decoded registration response.
+
+    Returns:
+        The credentials the response issued, the first statement this library cannot use, or ``None``
+        where the body is no JSON object and so issues nothing.
+    """
+    if not isinstance(body, dict):
+        return None
+    client_id = body.get("client_id")
+    if not isinstance(client_id, str) or not client_id:
+        return _UnusableRegistration.CLIENT_ID
+    secret = body.get("client_secret")
+    if secret is not None and not isinstance(secret, str):
+        return _UnusableRegistration.CLIENT_SECRET
+    stated_method = body.get("token_endpoint_auth_method")
+    auth_method = None if stated_method is None else _stated_auth_method(stated_method)
+    if stated_method is not None and auth_method is None:
+        return _UnusableRegistration.AUTH_METHOD
+    client_secret = SecretStr(secret) if secret is not None else None
+    if auth_method is not None and not _secret_agrees(auth_method, client_secret):
+        return _UnusableRegistration.CONTRADICTED_SECRET
+    return _StatedRegistration(auth_method=auth_method, client_id=client_id, client_secret=client_secret)
 
 
 def _select_auth_method(
