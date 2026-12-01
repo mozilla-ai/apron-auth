@@ -72,6 +72,8 @@ _UNUSABLE_ENDPOINTS = (
     pytest.param("https://127.0.0.1/endpoint", id="a host that is not public"),
     pytest.param("https://auth.example.com/endpoint#fragment", id="a fragment"),
     pytest.param(_DECLARED_USERINFO_ENDPOINT, id="userinfo"),
+    pytest.param("https://[::1", id="malformed"),
+    pytest.param(None, id="a JSON null"),
 )
 
 _PRM_ROOT = "https://mcp.example.com/.well-known/oauth-protected-resource"
@@ -1823,7 +1825,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
     async def test_an_endpoint_the_document_states_not_at_all_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Stating no optional endpoint is no fault, so logging it would bury the drops that are."""
+        """A document stating the member not at all states no fault, so logging it would bury the drops."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
 

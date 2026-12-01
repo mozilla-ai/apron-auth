@@ -1167,6 +1167,8 @@ def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlVa
     Returns:
         The URL, or ``None`` where the member states none this library can fetch.
     """
+    # A member written as null is stated rather than absent, because a document stating one says
+    # something about it, so it states a value this library cannot fetch.
     if member not in document:
         return None
     url = document[member]
