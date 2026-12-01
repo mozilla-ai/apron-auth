@@ -25,6 +25,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, unique
+from functools import partial
 from typing import Any, Generic, NamedTuple, TypeVar, assert_never
 from urllib.parse import ParseResult, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -244,9 +245,10 @@ async def discover(
             challenge, tried before the well-known locations. Its value is the
             server's, so one that cannot be used loses its turn and the
             well-known locations are still tried. A document that states no
-            usable service is one way it cannot be used. Passing one names a
-            protected-resource document, so the server's origin is not read as
-            its own authorization server.
+            usable service is one way it cannot be used, and a document
+            declaring an authorization server this library will not fetch
+            states none. Passing one names a protected-resource document, so
+            the server's origin is not read as its own authorization server.
         url_validator: Optional policy invoked on each URL before it is
             requested; raising rejects that URL. Rejecting any URL but the
             ``resource_metadata_url`` hint fails discovery, and rejecting the
@@ -294,7 +296,7 @@ async def discover(
         transport_factory,
         limits,
         prm_document,
-        hint_accepts=_declares_a_usable_service,
+        hint_accepts=partial(_declares_a_usable_service, url_validator=url_validator),
     )
     # No protected-resource metadata means the server's own origin was read as its authorization server,
     # which declares no resource identifier and leaves none to invent.
@@ -307,10 +309,9 @@ async def discover(
         _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=True)
     else:
         resource_meta = fetched.document
-        declared = _declared_service(resource_meta, fetched.must_declare)
+        declared = _declared_service(resource_meta, fetched.must_declare, url_validator)
         auth_server = declared.authorization_server
         resource = declared.resource
-        _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=False)
 
     asm_document = "authorization server metadata"
     fetched_server_meta = await _fetch_first_metadata(
@@ -661,23 +662,28 @@ def cimd_client_id(url: str) -> str:
     return url
 
 
-def _declared_service(document: dict[str, Any], must_declare: str) -> _DeclaredService:
+def _declared_service(
+    document: dict[str, Any], must_declare: str, url_validator: UrlValidator | None
+) -> _DeclaredService:
     """Return what a protected-resource document states about the service it describes.
 
     RFC 9728 section 2 makes both statements required, so a document missing either describes no
-    service a client could reach. The authorization server is read for what it states of itself, not
-    for whether a policy permits the URL, which is a separate question about reaching it.
+    service a client could reach. A declared authorization server this library will not fetch describes
+    none either, so it is held to the same rules as every other URL discovery reads.
 
     Args:
         document: The decoded protected-resource metadata.
         must_declare: The identifier the document must declare.
+        url_validator: Optional policy invoked on the authorization server the document declares.
 
     Returns:
         The statements the document makes about the service it describes.
 
     Raises:
         McpDiscoveryError: If the document declares no authorization server, declares one carrying a
-            query or a fragment, or declares no resource identifier it is entitled to.
+            query or a fragment, declares one this library will not fetch, or declares no resource
+            identifier it is entitled to.
+        OAuthError: As raised by ``url_validator``, unchanged.
     """
     auth_servers = document.get("authorization_servers")
     auth_server = ""
@@ -691,6 +697,7 @@ def _declared_service(document: dict[str, Any], must_declare: str) -> _DeclaredS
     if has_query(auth_server) or has_fragment(auth_server):
         msg = "protected resource metadata declares an authorization server with a query or a fragment"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
+    _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=False)
     return _DeclaredService(auth_server, _declared_resource(document, must_declare))
 
 
@@ -742,22 +749,26 @@ def _declared_resource(document: dict[str, Any], must_declare: str) -> str:
     return resource
 
 
-def _declares_a_usable_service(document: dict[str, Any], must_declare: str) -> bool:
+def _declares_a_usable_service(
+    document: dict[str, Any], must_declare: str, *, url_validator: UrlValidator | None
+) -> bool:
     """Return whether a protected-resource document states what reaching its service needs.
 
     This answers the question :func:`_declared_service` answers by refusing, so the two cannot disagree
-    about which documents describe a usable service.
+    about which documents describe a usable service. A refusal the caller's own policy raised is one
+    answer among them, because a service the caller will not reach is no service the caller can use.
 
     Args:
         document: The decoded protected-resource metadata.
         must_declare: The identifier the document must declare.
+        url_validator: Optional policy invoked on the authorization server the document declares.
 
     Returns:
         Whether the document states a usable service.
     """
     try:
-        _declared_service(document, must_declare)
-    except McpDiscoveryError:
+        _declared_service(document, must_declare, url_validator)
+    except OAuthError:
         return False
     return True
 

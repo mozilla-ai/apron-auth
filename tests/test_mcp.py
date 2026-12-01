@@ -58,6 +58,8 @@ from apron_auth.models import (
 _REGISTER_URL = "https://auth.example.com/register"
 _REDIRECT_URI = "https://app.example.com/callback"
 _LEAKED_SECRET = "top-secret-value"  # pragma: allowlist secret
+# An authorization server declared with a credential in its authority, which no URL discovery reads may carry.
+_DECLARED_USERINFO_SERVER = "https://operator:sesame@auth.example.com"  # pragma: allowlist secret
 
 _PRM_ROOT = "https://mcp.example.com/.well-known/oauth-protected-resource"
 _PRM_PATH = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
@@ -1528,6 +1530,16 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
             pytest.param(_prm_payload(authorization_servers=["https://auth.example.com/#f"]), id="a fragment"),
             pytest.param(_prm_payload(resource="https://victim.example.com"), id="another resource"),
             pytest.param(_prm_payload(resource=42), id="a resource that is no string"),
+            pytest.param(
+                _prm_payload(authorization_servers=["http://auth.example.com"]), id="a server stating no https"
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=[_DECLARED_USERINFO_SERVER]), id="a server carrying userinfo"
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://127.0.0.1"]), id="a server on a host that is not public"
+            ),
+            pytest.param(_prm_payload(authorization_servers=["https://[::1"]), id="a malformed server"),
         ],
     )
     async def test_a_hint_serving_an_unusable_document_leaves_the_well_known_locations_to_try(
@@ -1554,6 +1566,26 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
                 id="a query",
             ),
             pytest.param(_prm_payload(resource="https://victim.example.com"), "names another resource", id="resource"),
+            pytest.param(
+                _prm_payload(authorization_servers=["http://auth.example.com"]),
+                r"requires HTTPS URLs \(authorization server\)",
+                id="a server stating no https",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=[_DECLARED_USERINFO_SERVER]),
+                r"carries userinfo \(authorization server\)",
+                id="a server carrying userinfo",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://127.0.0.1"]),
+                r"blocked a non-public host \(authorization server\)",
+                id="a server on a host that is not public",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://[::1"]),
+                r"malformed URL \(authorization server\)",
+                id="a malformed server",
+            ),
         ],
     )
     async def test_a_well_known_location_serving_the_same_document_ends_discovery(
@@ -1602,6 +1634,40 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
         )
 
         assert refused == ["https://mcp.example.com/prm"]
+        assert meta.token_url == "https://auth.example.com/token"
+
+    async def test_a_hint_declaring_a_server_the_callers_policy_refuses_loses_its_turn(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """A document declaring a server the caller will not reach states no service the caller can use."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload(authorization_servers=["https://blocked.example.com"]))
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+
+        def validator(url: str) -> None:
+            if url.startswith("https://blocked.example.com"):
+                raise ValueError(_VALIDATOR_MESSAGE)
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
+        assert meta.token_url == "https://auth.example.com/token"
+
+    async def test_a_hint_declaring_a_server_the_policy_refuses_in_its_own_class_loses_its_turn(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """A hook stating its refusal in one of this library's classes refuses the same URL, so it costs the same."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload(authorization_servers=["https://blocked.example.com"]))
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+
+        def validator(url: str) -> None:
+            if url.startswith("https://blocked.example.com"):
+                raise IdentityNotSupportedError("my own policy refused this host")
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
         assert meta.token_url == "https://auth.example.com/token"
 
     async def test_a_hint_the_callers_transport_refuses_loses_its_turn(self) -> None:
