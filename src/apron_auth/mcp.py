@@ -250,9 +250,11 @@ async def discover(
             states none. Passing one names a protected-resource document, so
             the server's origin is not read as its own authorization server.
         url_validator: Optional policy invoked on each URL before it is
-            requested; raising rejects that URL. Rejecting any URL but the
-            ``resource_metadata_url`` hint fails discovery, and rejecting the
-            hint costs it its turn.
+            requested; raising rejects that URL. Rejecting a URL fails
+            discovery, except the ``resource_metadata_url`` hint, which loses
+            its turn, and an optional endpoint, which is left absent.
+            NOTE: The same URL may be presented more than once, so the policy
+            must not depend on how many times it is called.
         transport_factory: Optional factory returning an httpx transport for a
             URL, letting the caller control the outbound connection (e.g. pin
             DNS to validated public IPs to prevent SSRF via rebinding).
@@ -268,9 +270,9 @@ async def discover(
             read as the authorization server, that origin and the metadata URLs
             derived from it. ``server_url`` is rejected where it names no resource
             identifier a token's audience could name.
-        McpDiscoveryError: If a URL a fetched document declares is rejected, no
-            metadata document can be fetched, a required field is absent, the
-            protected-resource metadata declares a resource identifier that is no
+        McpDiscoveryError: If a URL a fetched document declares for a required value is
+            rejected, no metadata document can be fetched, a required field is absent,
+            the protected-resource metadata declares a resource identifier that is no
             absolute URI without a fragment, the protected-resource metadata declares
             an identifier naming a service other than the one that served it, or the
             authorization server metadata does not declare the server it was fetched
@@ -278,13 +280,18 @@ async def discover(
             The first document fetched is authoritative, so a mismatched issuer, and a
             document at a well-known location that states no usable service, end discovery
             rather than trying the next candidate URL.
+            A rejected optional endpoint does not end discovery. The returned
+            metadata states it as absent, because RFC 8414 requires no such endpoint
+            and the metadata is complete without it. An absent revocation endpoint
+            leaves a token this library cannot revoke.
             A ``transport_factory`` that fails is reported here too, as a fault
             that is never retried.
         OAuthError: As raised by ``url_validator`` or ``transport_factory``, unchanged.
             NOTE: None of these refusals ends discovery for the ``resource_metadata_url``
             hint, which loses its turn however it proves unusable. A hint that lost
             its turn still names a document, so the origin is not read as the
-            authorization server either way.
+            authorization server either way. Nor does one reach the caller for an
+            optional endpoint, which is left absent instead.
     """
     _validate_url(server_url, url_validator, subject="server_url", caller_supplied=True)
 
@@ -344,19 +351,10 @@ async def discover(
         msg = "authorization server metadata is missing an endpoint"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
 
-    registration = server_meta.get("registration_endpoint")
-    revocation = server_meta.get("revocation_endpoint")
-    registration_url = registration if isinstance(registration, str) else None
-    revocation_url = revocation if isinstance(revocation, str) else None
-    declared = (
-        ("authorization_endpoint", authorize_url),
-        ("token_endpoint", token_url),
-        ("registration_endpoint", registration_url),
-        ("revocation_endpoint", revocation_url),
-    )
-    for subject, url in declared:
-        if url is not None:
-            _validate_url(url, url_validator, subject=subject, caller_supplied=False)
+    for subject, url in (("authorization_endpoint", authorize_url), ("token_endpoint", token_url)):
+        _validate_url(url, url_validator, subject=subject, caller_supplied=False)
+    registration_url = _usable_endpoint(server_meta, "registration_endpoint", url_validator)
+    revocation_url = _usable_endpoint(server_meta, "revocation_endpoint", url_validator)
 
     try:
         code_challenge_methods = strict_str_list(server_meta, "code_challenge_methods_supported")
@@ -1159,6 +1157,42 @@ def _url_fault(*, caller_supplied: bool) -> tuple[type[OAuthError], FailureKind]
     if caller_supplied:
         return ConfigurationError, FailureKind.CONFIGURATION
     return McpDiscoveryError, FailureKind.REFUSED
+
+
+def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str | None:
+    """Return the URL an optional authorization server endpoint states, or ``None`` where it states none usable.
+
+    RFC 8414 section 2 requires no such endpoint, so the metadata is complete without one. A value this
+    library will not fetch therefore costs that endpoint alone rather than ending discovery, whether this
+    library's own rules or the caller's policy refused it, and whether the value is a URL at all.
+    A document stating the member at all and a document stating none are different answers, so only the
+    first is logged.
+
+    NOTE: An absent revocation endpoint leaves a token this library cannot revoke, which the revocation
+    path reports when it reaches one.
+
+    Args:
+        document: The decoded authorization server metadata.
+        member: The optional endpoint member to read.
+        url_validator: Optional policy invoked on the URL the member states.
+
+    Returns:
+        The URL, or ``None`` where the member states none this library can fetch.
+    """
+    if member not in document:
+        return None
+    url = document[member]
+    # A refusal's own text can name a caller's policy, so only the member is stated.
+    dropped = "MCP discovery: authorization server metadata states no %s this library can fetch"
+    if not isinstance(url, str):
+        logger.debug(dropped, member)
+        return None
+    try:
+        _validate_url(url, url_validator, subject=member, caller_supplied=False)
+    except OAuthError:
+        logger.debug(dropped, member)
+        return None
+    return url
 
 
 def _validate_url(url: str, url_validator: UrlValidator | None, *, subject: str, caller_supplied: bool) -> None:
