@@ -172,7 +172,7 @@ class _FetchedMetadata(NamedTuple, Generic[_Declares, _Reads]):
     Attributes:
         document: The decoded document.
         must_declare: What the candidate that served the document holds it to.
-        read: What the fetch read out of the document, which is ``None`` for a fetch that reads nothing.
+        read: What the fetch read out of the document.
     """
 
     document: dict[str, Any]
@@ -283,18 +283,12 @@ async def discover(
             The first document fetched is authoritative, so a mismatched issuer, and a
             document at a well-known location that states no usable service, end discovery
             rather than trying the next candidate URL.
-            A rejected optional endpoint does not end discovery. The returned
-            metadata states it as absent, because RFC 8414 requires no such endpoint
-            and the metadata is complete without it. An absent revocation endpoint
-            leaves a token this library cannot revoke.
             A ``transport_factory`` that fails is reported here too, as a fault
             that is never retried.
         OAuthError: As raised by ``url_validator`` or ``transport_factory``, unchanged.
-            NOTE: None of these refusals ends discovery for the ``resource_metadata_url``
-            hint, which loses its turn however it proves unusable. A hint that lost
+            NOTE: A hint loses its turn however it proves unusable, and one that lost
             its turn still names a document, so the origin is not read as the
-            authorization server either way. Nor does one reach the caller for an
-            optional endpoint, which is left absent instead.
+            authorization server either way.
     """
     _validate_url(server_url, url_validator, subject="server_url", caller_supplied=True)
 
@@ -1518,7 +1512,7 @@ async def _fetch_first_metadata(
         reads: What this fetch reads out of a decoded document, which refuses a document it cannot read.
             It is given the same ``url_validator`` as the candidate URLs, so one policy decides both.
             A refusal of a hint's document costs the hint its turn, and a refusal of any other
-            candidate's decides the fetch, so one rule covers a URL and the document it served.
+            candidate's decides the fetch.
 
     Returns:
         The first candidate's body that is a JSON object, with what the candidate that served it holds
