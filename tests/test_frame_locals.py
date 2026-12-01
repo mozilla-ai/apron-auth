@@ -11,6 +11,7 @@ A credential that never reaches the request would satisfy the second half on its
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from collections.abc import Callable
@@ -26,10 +27,12 @@ from apron_auth.client import OAuthClient, StoredStateClient
 from apron_auth.errors import (
     ConfigurationError,
     IdTokenValidationError,
+    McpRegistrationError,
     StateError,
     TokenExchangeError,
     TokenRefreshError,
 )
+from apron_auth.mcp import register_client
 from apron_auth.models import (
     AuthorizationCallback,
     IdentityMaterial,
@@ -53,6 +56,15 @@ ID_TOKEN = "s3cr3t-unreadable-id-token"  # pragma: allowlist secret
 
 # The client secret the configuration carries, which a revocation request presents as HTTP Basic.
 CLIENT_SECRET = "s3cr3t-client-secret"  # pragma: allowlist secret
+
+# The client secret a registration response issues, which no caller supplied and no wrapper reached.
+ISSUED_SECRET = "s3cr3t-issued-client-secret"  # pragma: allowlist secret
+
+# The registration endpoint a refused registration posts to.
+REGISTRATION_URL = "https://auth.example.com/register"
+
+# The redirect URI a refused registration asks to register.
+REGISTERED_REDIRECT_URI = "https://app.example.com/cb"
 
 # The path segment every module of this library shares, which marks a frame as its own.
 LIBRARY_SOURCE = f"{os.sep}apron_auth{os.sep}"
@@ -233,6 +245,29 @@ def _answering_transport(sent: list[httpx.Request], id_token: str) -> Callable[[
         async def handle(request: httpx.Request) -> httpx.Response:
             sent.append(request)
             return httpx.Response(200, json={"access_token": "an-access-token", "id_token": id_token})
+
+        return httpx.MockTransport(handle)
+
+    return factory
+
+
+def _json_body(stated: object) -> bytes:
+    """Return a registration response body, as the bytes the wire carries."""
+    return json.dumps(stated).encode()
+
+
+def _issuing_transport(body: bytes, answered: list[bytes]) -> Callable[[str], httpx.AsyncBaseTransport]:
+    """Answer a registration request with the body the caller serves, recording what was answered.
+
+    Args:
+        body: The body to answer with, under a success status.
+        answered: The list each answered body is appended to.
+    """
+
+    def factory(_url: str) -> httpx.AsyncBaseTransport:
+        async def handle(_request: httpx.Request) -> httpx.Response:
+            answered.append(body)
+            return httpx.Response(201, content=body)
 
         return httpx.MockTransport(handle)
 
@@ -547,3 +582,100 @@ class TestAnIdentityFailure:
         _assert_chains_nothing(caught.value)
         assert _frames_outside_the_library(caught.value) == []
         assert _locals_stating(caught.value, TOKEN) == []
+
+
+class TestARefusedRegistration:
+    """Test that a registration refused after the server issued a secret states it in no frame local.
+
+    The secret arrives in the response body, so the rule that no public entry point takes a plain
+    credential does not reach it. It has to be wrapped where the body is first read.
+
+    Every refusal shape is held to the rule, because each one raises with different locals bound.
+    A body stating the secret where no secret belongs is held to it too, because the body is the
+    other side's to write. The client identifier is one such member: it is no credential, so it is
+    held as a plain string, and a server may echo its secret there.
+    """
+
+    @pytest.mark.parametrize(
+        ("body", "refusal"),
+        [
+            (_json_body({"client_secret": ISSUED_SECRET}), "client_id"),
+            (_json_body({"client_id": "issued-id", "client_secret": {"value": ISSUED_SECRET}}), "client secret"),
+            (
+                _json_body(
+                    {
+                        "client_id": "issued-id",
+                        "client_secret": ISSUED_SECRET,
+                        "token_endpoint_auth_method": "private_key_jwt",
+                    }
+                ),
+                "cannot perform",
+            ),
+            (
+                _json_body(
+                    {
+                        "client_id": "issued-id",
+                        "client_secret": ISSUED_SECRET,
+                        "token_endpoint_auth_method": "none",
+                    }
+                ),
+                "contradicts",
+            ),
+            (_json_body([{"client_secret": ISSUED_SECRET}]), "unexpected response"),
+            (f"not json {ISSUED_SECRET}".encode(), "could not be read"),
+            (
+                _json_body({"client_secret": ISSUED_SECRET, "token_endpoint_auth_method": {"echo": ISSUED_SECRET}}),
+                "client_id",
+            ),
+            (
+                _json_body(
+                    {
+                        "client_id": "issued-id",
+                        "client_secret": ISSUED_SECRET,
+                        "token_endpoint_auth_method": f"jwt-{ISSUED_SECRET}",
+                    }
+                ),
+                "cannot perform",
+            ),
+            (
+                _json_body(
+                    {
+                        "client_id": ISSUED_SECRET,
+                        "client_secret": ISSUED_SECRET,
+                        "token_endpoint_auth_method": "none",
+                    }
+                ),
+                "contradicts",
+            ),
+            (
+                _json_body({"client_id": ISSUED_SECRET, "token_endpoint_auth_method": "client_secret_post"}),
+                "contradicts",
+            ),
+        ],
+        ids=[
+            "no-client-id",
+            "unusable-secret",
+            "unperformable-method",
+            "contradicting-method",
+            "non-object-body",
+            "unreadable-body",
+            "secret-echoed-where-a-method-belongs",
+            "secret-echoed-inside-a-method",
+            "secret-echoed-into-the-identifier",
+            "secret-echoed-into-the-identifier-with-no-secret-issued",
+        ],
+    )
+    async def test_a_refused_registration_states_no_client_secret(self, body: bytes, refusal: str) -> None:
+        answered: list[bytes] = []
+
+        with pytest.raises(McpRegistrationError, match=refusal) as caught:
+            await register_client(
+                REGISTRATION_URL,
+                REGISTERED_REDIRECT_URI,
+                transport_factory=_issuing_transport(body, answered),
+            )
+
+        assert ISSUED_SECRET in b"".join(answered).decode()
+        _assert_chains_nothing(caught.value)
+        assert _frames_outside_the_library(caught.value) == []
+        assert _locals_stating_anywhere(caught.value, ISSUED_SECRET) == []
