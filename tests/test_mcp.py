@@ -834,20 +834,28 @@ class TestDiscover:
 
         assert exc_info.value.kind is FailureKind.REFUSED
 
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            pytest.param(["http://auth.example.com"], id="a server stating no https"),
+            pytest.param(["https://auth.example.com/#f"], id="a server carrying a fragment"),
+            pytest.param([], id="no server at all"),
+        ],
+    )
     async def test_a_document_naming_another_resource_is_refused_before_its_server_is_read(
-        self, httpx_mock: HTTPXMock
+        self, httpx_mock: HTTPXMock, declared: list[str]
     ) -> None:
-        """The entitlement rule is the impersonation defense, so it answers before a transport fault can."""
+        """The entitlement rule is the impersonation defense, so nothing the document says of a server precedes it."""
         seen: list[str] = []
         httpx_mock.add_response(
             url=_PRM_ROOT,
-            json=_prm_payload(resource="https://victim.example.com", authorization_servers=["http://auth.example.com"]),
+            json=_prm_payload(resource="https://victim.example.com", authorization_servers=declared),
         )
 
         with pytest.raises(McpDiscoveryError, match="names another resource"):
             await discover("https://mcp.example.com", url_validator=seen.append)
 
-        assert "http://auth.example.com" not in seen
+        assert not any(url.endswith("auth.example.com") for url in seen)
 
     @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
     async def test_discovered_endpoint_with_userinfo_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:

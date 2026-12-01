@@ -687,6 +687,9 @@ def _declared_service(
             authorization server this library will not fetch.
         OAuthError: As raised by ``url_validator``, unchanged.
     """
+    # A document naming another resource is untrusted as a whole, so nothing it states about an
+    # authorization server is read and none of it reaches the caller's policy.
+    resource = _declared_resource(document, must_declare)
     auth_servers = document.get("authorization_servers")
     auth_server = ""
     if isinstance(auth_servers, list):
@@ -699,9 +702,6 @@ def _declared_service(
     if has_query(auth_server) or has_fragment(auth_server):
         msg = "protected resource metadata declares an authorization server with a query or a fragment"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-    # A document naming another resource is untrusted as a whole, so its authorization server is never
-    # reached and never shown to the caller's policy.
-    resource = _declared_resource(document, must_declare)
     _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=False)
     return _DeclaredService(auth_server, resource)
 
