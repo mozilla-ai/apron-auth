@@ -832,6 +832,21 @@ class TestDiscover:
 
         assert exc_info.value.kind is FailureKind.REFUSED
 
+    async def test_a_document_naming_another_resource_is_refused_before_its_server_is_read(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """The entitlement rule is the impersonation defense, so it answers before a transport fault can."""
+        seen: list[str] = []
+        httpx_mock.add_response(
+            url=_PRM_ROOT,
+            json=_prm_payload(resource="https://victim.example.com", authorization_servers=["http://auth.example.com"]),
+        )
+
+        with pytest.raises(McpDiscoveryError, match="names another resource"):
+            await discover("https://mcp.example.com", url_validator=seen.append)
+
+        assert "http://auth.example.com" not in seen
+
     @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
     async def test_discovered_endpoint_with_userinfo_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:
         """The refusal names the member the document states, which is the name an operator reads there."""
