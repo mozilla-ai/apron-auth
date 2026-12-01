@@ -25,7 +25,6 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, unique
-from functools import partial
 from typing import Any, Generic, NamedTuple, TypeVar, assert_never
 from urllib.parse import ParseResult, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -307,7 +306,7 @@ async def discover(
         transport_factory,
         limits,
         prm_document,
-        reads=partial(_declared_service, url_validator=url_validator),
+        reads=_declared_service,
     )
     # No protected-resource metadata means the server's own origin was read as its authorization server,
     # which declares no resource identifier and leaves none to invent.
@@ -665,7 +664,7 @@ def cimd_client_id(url: str) -> str:
 
 
 def _declared_service(
-    document: dict[str, Any], must_declare: str, *, url_validator: UrlValidator | None
+    document: dict[str, Any], must_declare: str, url_validator: UrlValidator | None
 ) -> _DeclaredService:
     """Return what a protected-resource document states about the service it describes.
 
@@ -754,9 +753,9 @@ def _declared_resource(document: dict[str, Any], must_declare: str) -> str:
     return resource
 
 
-def _reads_nothing(document: dict[str, Any], must_declare: None) -> None:
+def _reads_nothing(document: dict[str, Any], must_declare: None, url_validator: UrlValidator | None) -> None:
     """Read nothing out of a metadata document, for a fetch that holds it to no statement of its own."""
-    del document, must_declare
+    del document, must_declare, url_validator
 
 
 def _issued_registration(stated: _StatedRegistration | _UnusableRegistration) -> ClientRegistration:
@@ -1500,7 +1499,7 @@ async def _fetch_first_metadata(
     limits: RequestLimits,
     what: str,
     *,
-    reads: Callable[[dict[str, Any], _Declares], _Reads],
+    reads: Callable[[dict[str, Any], _Declares, UrlValidator | None], _Reads],
 ) -> _FetchedMetadata[_Declares, _Reads] | _MetadataOutcome:
     """Fetch the first candidate URL that yields a JSON object, or state why none did.
 
@@ -1517,6 +1516,7 @@ async def _fetch_first_metadata(
         limits: The limits in force for each candidate's fetch.
         what: The document this fetches, for the error and the debug lines.
         reads: What this fetch reads out of a decoded document, which refuses a document it cannot read.
+            It is given the same ``url_validator`` as the candidate URLs, so one policy decides both.
             A refusal of a hint's document costs the hint its turn, and a refusal of any other
             candidate's decides the fetch, so one rule covers a URL and the document it served.
 
@@ -1578,7 +1578,7 @@ async def _fetch_first_metadata(
                 continue
             if isinstance(payload, dict):
                 try:
-                    read = reads(payload, candidate.must_declare)
+                    read = reads(payload, candidate.must_declare, url_validator)
                 except OAuthError:
                     if not candidate.is_hint:
                         raise
