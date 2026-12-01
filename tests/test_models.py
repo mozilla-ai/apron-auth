@@ -394,6 +394,44 @@ class TestProviderConfig:
                 resource=bad_resource,
             )
 
+    @pytest.mark.parametrize("field", [f.value for f in UrlField if f.value in ProviderConfig.model_fields])
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            pytest.param("#section", id="a-named-fragment"),
+            pytest.param("#", id="an-empty-fragment"),
+        ],
+    )
+    def test_rejects_a_fragment_in_any_url_it_holds(self, field: str, suffix: str) -> None:
+        """Each of these is sent to the provider or handed to a browser, and no specification allows one."""
+        urls = {
+            "authorize_url": "https://provider.example.com/authorize",
+            "token_url": "https://provider.example.com/token",
+        }
+        urls[field] = f"https://provider.example.com/{field}{suffix}"
+
+        with pytest.raises(ConfigurationError, match=f"{field} must not contain a fragment"):
+            ProviderConfig(client_id="test-client", client_secret=SecretStr("test-secret"), **urls)
+
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("https://app.example.com/cb#section", id="a-named-fragment"),
+            pytest.param("https://app.example.com/cb#", id="an-empty-fragment"),
+            pytest.param("http://127.0.0.1:8080/cb#section", id="on-a-loopback-host"),
+        ],
+    )
+    def test_redirect_uri_rejects_a_fragment(self, redirect_uri: str) -> None:
+        """This value is sent to the authorization server, which RFC 6749 section 3.1.2 forbids a fragment on."""
+        with pytest.raises(ConfigurationError, match="redirect_uri must not contain a fragment"):
+            ProviderConfig(
+                client_id="test-client",
+                client_secret=SecretStr("test-secret"),
+                authorize_url="https://provider.example.com/authorize",
+                token_url="https://provider.example.com/token",
+                redirect_uri=redirect_uri,
+            )
+
     def test_a_client_secret_supplied_as_plain_text_is_refused(self) -> None:
         """A plain string is a frame local for the whole call, so it is refused rather than wrapped."""
         with pytest.raises(ConfigurationError) as caught:
@@ -854,6 +892,17 @@ class TestUrlFields:
         attached = {holder.func for holder in model.__pydantic_decorators__.model_validators.values()}
 
         assert models._refuse_a_url_carrying_a_credential in attached
+
+    @pytest.mark.parametrize(
+        "model",
+        [model for model in MODELS if {field.value for field in UrlField} & set(model.model_fields)],
+        ids=lambda model: model.__name__,
+    )
+    def test_every_model_holding_a_named_field_refuses_a_fragment_in_it(self, model: type[BaseModel]) -> None:
+        """Naming a field here gives it no rule. The model holding it has to attach the rule as well."""
+        attached = {holder.func for holder in model.__pydantic_decorators__.model_validators.values()}
+
+        assert models._refuse_a_url_carrying_a_fragment in attached
 
     def test_the_models_declaring_endpoints_are_the_ones_stating_the_rule(self) -> None:
         """A pending state records a request that was made, so it declares no endpoint and states no rule."""
@@ -1858,6 +1907,18 @@ class TestServerMetadata:
         urls[field] = "https://operator:" + f"sesame@auth.example.com/{field}"
 
         with pytest.raises(ConfigurationError, match=f"{field} must not carry userinfo"):
+            ServerMetadata(**urls)
+
+    @pytest.mark.parametrize("field", [f.value for f in UrlField if f.value in ServerMetadata.model_fields])
+    def test_rejects_a_fragment_in_any_url_it_holds(self, field: str) -> None:
+        """Metadata built by hand reaches no preset, so the rule on the shape of its URLs runs here."""
+        urls = {
+            "authorize_url": "https://auth.example.com/authorize",
+            "token_url": "https://auth.example.com/token",
+        }
+        urls[field] = f"https://auth.example.com/{field}#fragment"
+
+        with pytest.raises(ConfigurationError, match=f"{field} must not contain a fragment"):
             ServerMetadata(**urls)
 
 
@@ -2883,6 +2944,42 @@ class TestOAuthPendingState:
                 openid_requested=False,
                 created_at=1.0,
             )
+
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("https://app.example.com/cb#section", id="a-named-fragment"),
+            pytest.param("https://app.example.com/cb#", id="an-empty-fragment"),
+        ],
+    )
+    def test_a_redirect_uri_carrying_a_fragment_is_refused(self, redirect_uri: str) -> None:
+        """The code exchange sends this value again, so the rule on the authorization request is not enough."""
+        with pytest.raises(ConfigurationError, match="redirect_uri must not contain a fragment"):
+            OAuthPendingState(
+                state="random-state-token",
+                redirect_uri=redirect_uri,
+                openid_requested=False,
+                created_at=1.0,
+            )
+
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("https://app.example.com/cb#section", id="a-named-fragment"),
+            pytest.param("https://app.example.com/cb#", id="an-empty-fragment"),
+        ],
+    )
+    def test_a_restored_redirect_uri_carrying_a_fragment_is_refused(self, redirect_uri: str) -> None:
+        """A store rebuilds this model from a record, so validation decides what a restore may carry."""
+        record = {
+            "state": "random-state-token",
+            "redirect_uri": redirect_uri,
+            "openid_requested": False,
+            "created_at": 1.0,
+        }
+
+        with pytest.raises(ConfigurationError, match="redirect_uri must not contain a fragment"):
+            OAuthPendingState.model_validate(record)
 
     def test_with_pkce(self) -> None:
         now = time.time()

@@ -692,7 +692,8 @@ class _OAuthClientBase:
             ConfigurationError: If no redirect URI is available, or the one in force carries userinfo
                 or cannot be read.
                 It is also raised when the URI states no ``https`` and names no loopback host, unless
-                the config accepts plain HTTP for its redirect URI.
+                the config accepts plain HTTP for its redirect URI, or when it carries a fragment,
+                which RFC 6749 section 3.1.2 forbids on a redirection endpoint URI.
         """
         effective_redirect_uri = redirect_uri or self._config.redirect_uri
         if not effective_redirect_uri:
@@ -1543,7 +1544,8 @@ class OAuthClient(_OAuthClientBase):
             ConfigurationError: If no redirect URI is available, or the one in force carries userinfo
                 or cannot be read.
                 It is also raised when the URI states no ``https`` and names no loopback host, unless
-                the config accepts plain HTTP for its redirect URI.
+                the config accepts plain HTTP for its redirect URI, or when it carries a fragment,
+                which RFC 6749 section 3.1.2 forbids on a redirection endpoint URI.
         """
         # A coroutine although it awaits nothing, because a plain method would break every call site.
         return self._authorization_request(secrets.token_urlsafe(32), redirect_uri, context)
@@ -1693,7 +1695,8 @@ class StoredStateClient(_OAuthClientBase):
             ConfigurationError: If no redirect URI is available, or the one in force carries userinfo
                 or cannot be read.
                 It is also raised when the URI states no ``https`` and names no loopback host, unless
-                the config accepts plain HTTP for its redirect URI.
+                the config accepts plain HTTP for its redirect URI, or when it carries a fragment,
+                which RFC 6749 section 3.1.2 forbids on a redirection endpoint URI.
         """
         browser_token = SecretToken(secrets.token_urlsafe(32))
         url, pending_state = self._authorization_request(_state_for_browser_token(browser_token), redirect_uri, context)

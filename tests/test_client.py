@@ -3616,6 +3616,26 @@ class TestAuthorizationUrlRedirectCredential:
                 redirect_uri="https://operator:sesame@app.example.com/cb"  # pragma: allowlist secret
             )
 
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("https://app.example.com/cb#section", id="a-named-fragment"),
+            pytest.param("https://app.example.com/cb#", id="an-empty-fragment"),
+        ],
+    )
+    async def test_refuses_an_override_that_carries_a_fragment(self, redirect_uri: str) -> None:
+        """The override is recorded on the pending state, which is where the rule refuses it."""
+        config = ProviderConfig(
+            client_id="cid",
+            client_secret=SecretStr("csec"),  # pragma: allowlist secret
+            authorize_url="https://provider.example.com/authorize",
+            token_url="https://provider.example.com/token",
+            redirect_uri="https://app.example.com/cb",
+        )
+
+        with pytest.raises(ConfigurationError, match="redirect_uri must not contain a fragment"):
+            await OAuthClient(config).get_authorization_url(redirect_uri=redirect_uri)
+
     async def test_refuses_an_override_that_states_no_tls(self) -> None:
         """The authorization code arrives at this URI, so a public network must not carry it in the clear."""
         config = ProviderConfig(

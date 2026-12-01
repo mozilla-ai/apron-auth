@@ -18,7 +18,7 @@ from apron_auth._discovery import (
 from apron_auth._http_errors import http_failure, response_failure
 from apron_auth._json_body import decode_json_body
 from apron_auth._limits import streamed, within_request_limit
-from apron_auth._urls import AuthorityCredential, authority_credential
+from apron_auth._urls import AuthorityCredential, authority_credential, has_fragment
 from apron_auth.errors import FailureKind, OidcDiscoveryError
 
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ def require_url(
         # The opt-in is not named, because callers of this rule do not share one.
         msg = f"OpenID {field} must use https (plain http is for local development, and has to be opted into)"
         raise OidcDiscoveryError(msg, kind=kind)
-    if "#" in value:
+    if has_fragment(value):
         msg = f"OpenID {field} must not carry a fragment"
         raise OidcDiscoveryError(msg, kind=kind)
     credential = authority_credential(value)

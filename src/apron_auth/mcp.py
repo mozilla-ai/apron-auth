@@ -50,6 +50,8 @@ from apron_auth._urls import (
     AuthorityCredential,
     ResourceIndicatorFault,
     authority_credential,
+    has_fragment,
+    has_query,
     host_name,
     is_localhost_name,
     is_loopback_host,
@@ -431,10 +433,11 @@ def to_provider_config(
 
     Raises:
         ConfigurationError: If a URL the metadata states carries a credential in its
-            authority, the effective ``resource`` — supplied or discovered — is
-            not a valid absolute URI without a fragment, the registration's method
-            disagrees with its secret, or the metadata advertises no method the
-            registration can satisfy. No discovery runs here, so every fault is a
+            authority, ``redirect_uri`` carries a fragment, the effective
+            ``resource`` — supplied or discovered — is not a valid absolute URI
+            without a fragment, the registration's method disagrees with its
+            secret, or the metadata advertises no method the registration can
+            satisfy. No discovery runs here, so every fault is a
             disagreement between the arguments. Metadata reaching here is treated
             as the caller's, whatever produced it.
     """
@@ -524,7 +527,8 @@ async def register_client(
             a credential in its authority, or ``token_endpoint_auth_method`` names a method
             this library cannot perform.
             It is also raised when ``redirect_uri`` states no ``https`` and names no loopback host,
-            because a configuration built from the issued registration would refuse that URI.
+            because a configuration built from the issued registration would refuse that URI, or when
+            it carries a fragment, which RFC 6749 section 3.1.2 forbids on a redirection endpoint URI.
         McpRegistrationError: If the request fails in transit, the endpoint returns
             a non-success status, its response is not a JSON object with a usable
             ``client_id``, or the response states a client secret this library
@@ -537,6 +541,7 @@ async def register_client(
         OAuthError: As raised by ``url_validator`` or ``transport_factory``, unchanged.
     """
     _validate_url(registration_url, url_validator, subject="registration_url", caller_supplied=True)
+    _require_no_fragment(redirect_uri, subject="redirect_uri", caller_supplied=True)
     _require_no_authority_credential(redirect_uri, subject="redirect_uri", caller_supplied=True)
     _require_secure_transport(redirect_uri, subject="redirect_uri", caller_supplied=True)
     if application_type is None:
@@ -642,8 +647,7 @@ def cimd_client_id(url: str) -> str:
             raise ConfigurationError(msg, kind=FailureKind.CONFIGURATION)
         case _:
             assert_never(credential)
-    # The delimiter is checked, so an empty fragment counts, as it does for a declared issuer.
-    if "#" in url:
+    if has_fragment(url):
         msg = "CIMD client_id must not contain a fragment"
         raise ConfigurationError(msg, kind=FailureKind.CONFIGURATION)
     if not parsed.path.strip("/"):
@@ -683,8 +687,8 @@ def _declared_service(document: dict[str, Any], must_declare: str) -> _DeclaredS
         msg = "protected resource metadata declares no authorization server"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
     # RFC 8414 section 2: an issuer identifier has no query or fragment, and the metadata URL would
-    # drop them. The delimiters are checked, so an empty query or fragment counts.
-    if "?" in auth_server or "#" in auth_server:
+    # drop them.
+    if has_query(auth_server) or has_fragment(auth_server):
         msg = "protected resource metadata declares an authorization server with a query or a fragment"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
     return _DeclaredService(auth_server, _declared_resource(document, must_declare))
@@ -1085,6 +1089,30 @@ def _require_no_authority_credential(url: str, *, subject: str, caller_supplied:
             assert_never(credential)
 
 
+def _require_no_fragment(url: str, *, subject: str, caller_supplied: bool) -> None:
+    """Refuse a URL that carries a fragment, by the fault class its source decides.
+
+    RFC 6749 sections 3.1, 3.1.2 and 3.2 state that an endpoint URI carries no fragment component, and
+    RFC 8414 section 2 states it of an issuer identifier. A model refusing the same value cannot name
+    the fault, because it does not know whether the value came from the caller or from a document, so
+    the rule runs here as well as there.
+
+    Args:
+        url: The URL to check.
+        subject: What the URL is, for the refusal.
+        caller_supplied: The URL is an argument of this library's caller, or derives
+            from one, not a member of a fetched document.
+
+    Raises:
+        ConfigurationError: If a caller-supplied URL carries a fragment.
+        McpDiscoveryError: If a document-supplied URL carries a fragment.
+    """
+    if has_fragment(url):
+        error_cls, kind = _url_fault(caller_supplied=caller_supplied)
+        msg = f"MCP OAuth refused a URL that carries a fragment ({subject})"
+        raise error_cls(msg, kind=kind)
+
+
 def _require_secure_transport(url: str, *, subject: str, caller_supplied: bool) -> None:
     """Refuse a URL that states no protection for what a request carries.
 
@@ -1125,9 +1153,9 @@ def _url_fault(*, caller_supplied: bool) -> tuple[type[OAuthError], FailureKind]
 def _validate_url(url: str, url_validator: UrlValidator | None, *, subject: str, caller_supplied: bool) -> None:
     """Refuse an MCP OAuth URL that will not be requested, by this library's rules and then the caller's.
 
-    A URL is refused when it is malformed, not HTTPS, carries userinfo, or targets a host that is not
-    globally reachable. The caller's policy then sees a URL that passed those, and decides for every URL
-    whatever its source.
+    A URL is refused when it is malformed, not HTTPS, carries userinfo, carries a fragment, or targets
+    a host that is not globally reachable.
+    The caller's policy then sees a URL that passed those, and decides for every URL whatever its source.
     The host is the HTTP client's own, so the host rule answers for the request that would be sent rather
     than for a second reading of the URL. A URL the client cannot read names no host and is malformed.
     Every URL is held to HTTPS, with no loopback allowance and no plain-HTTP waiver, because OAuth 2.1
@@ -1156,6 +1184,7 @@ def _validate_url(url: str, url_validator: UrlValidator | None, *, subject: str,
         msg = f"MCP OAuth requires HTTPS URLs ({subject})"
         raise error_cls(msg, kind=kind)
     _require_no_authority_credential(url, subject=subject, caller_supplied=caller_supplied)
+    _require_no_fragment(url, subject=subject, caller_supplied=caller_supplied)
     host = url_host(url)
     if not host:
         raise error_cls(_malformed_url_message(subject), kind=kind)
@@ -1389,9 +1418,7 @@ def _origin_issuer(document: dict[str, Any], origin: str) -> str:
     issuer = document.get("issuer")
     if not isinstance(issuer, str) or authority_credential(issuer) is not AuthorityCredential.ABSENT:
         return origin
-    # The delimiters are read rather than the components, so an empty query or fragment counts, as it does
-    # for an authorization server a protected-resource document declares.
-    if "?" in issuer or "#" in issuer or urlsplit(issuer).path not in ("", "/"):
+    if has_query(issuer) or has_fragment(issuer) or urlsplit(issuer).path not in ("", "/"):
         return origin
     return issuer if _origin(issuer) == origin else origin
 

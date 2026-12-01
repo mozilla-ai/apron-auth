@@ -36,6 +36,7 @@ from apron_auth._urls import (
     AuthorityCredential,
     ResourceIndicatorFault,
     authority_credential,
+    has_fragment,
     host_name,
     matches_suffix,
     query_parameters,
@@ -561,6 +562,34 @@ def _refuse_a_url_carrying_a_credential(model: BaseModel) -> BaseModel:
     return model
 
 
+def _refuse_a_url_carrying_a_fragment(model: BaseModel) -> BaseModel:
+    """Refuse a URL field that carries a fragment, naming the field that carries it.
+
+    No field of :class:`UrlField` may carry one. RFC 6749 sections 3.1, 3.1.2 and 3.2 state it of the
+    authorization, redirection and token endpoints, RFC 8414 section 2 of the issuer, and RFC 8707
+    section 2 of a resource indicator. The rule holds for the rest because a fragment names a part of
+    a retrieved document, so a value carrying one states something no request can carry.
+
+    A field of :class:`UrlField` that the model does not hold is skipped, and so is one stating no
+    value, so one rule covers models holding different subsets of them.
+
+    Args:
+        model: The model to read the URL fields of.
+
+    Returns:
+        The model, unchanged.
+
+    Raises:
+        ValueError: If a URL field carries a fragment.
+    """
+    for field in UrlField:
+        url = getattr(model, field.value, None)
+        if url is not None and has_fragment(url):
+            msg = f"{field} must not contain a fragment"
+            raise ValueError(msg)
+    return model
+
+
 def _refuse_a_url_without_tls(model: BaseModel) -> BaseModel:
     """Refuse a URL field stating a transport this model does not accept.
 
@@ -668,6 +697,9 @@ def _refuse_without_repeating_the_value(
 _REPEATS_NO_VALUE = model_validator(mode="wrap")(
     classmethod(_refuse_without_repeating_the_value)  # ty: ignore[invalid-argument-type]
 )
+
+# Attach this to every model that holds a URL field, so one rule decides what any of them may carry.
+_URLS_CARRY_NO_FRAGMENT = model_validator(mode="after")(_refuse_a_url_carrying_a_fragment)
 
 # Attach this to every model that holds a URL field, so one rule decides what any of them may carry.
 _URLS_CARRY_NO_USERINFO = model_validator(mode="after")(_refuse_a_url_carrying_a_credential)
@@ -992,6 +1024,8 @@ class ProviderConfig(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
 
     No URL field carries userinfo, because each one is sent to the provider, handed to a browser,
     or recorded wherever the config is.
+    None carries a fragment either, which each endpoint's specification forbids and which names a
+    part of a retrieved document rather than anything a request can carry.
 
     Attributes:
         client_secret: The client secret for a confidential client, and ``None`` for a public one.
@@ -1513,6 +1547,7 @@ class ProviderConfig(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
             raise ConfigurationError(msg)
         return super().with_changes(**updates)
 
+    _urls_carry_no_fragment = _URLS_CARRY_NO_FRAGMENT
     _urls_carry_no_userinfo = _URLS_CARRY_NO_USERINFO
     _waiver_comes_from_code = _WAIVER_COMES_FROM_CODE
     _urls_state_their_transport = _URLS_STATE_THEIR_TRANSPORT
@@ -1614,6 +1649,7 @@ class ServerMetadata(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
             """
             return _build_allowing_plain_http(ServerMetadata, fields, values)
 
+    _urls_carry_no_fragment = _URLS_CARRY_NO_FRAGMENT
     _urls_carry_no_userinfo = _URLS_CARRY_NO_USERINFO
     _waiver_comes_from_code = _WAIVER_COMES_FROM_CODE
     _urls_state_their_transport = _URLS_STATE_THEIR_TRANSPORT
@@ -2274,6 +2310,7 @@ class OAuthPendingState(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
 
     # No transport rule: the redirect URI is the one a config already stated, and a config that
     # accepts plain HTTP for it records no waiver here to read.
+    _urls_carry_no_fragment = _URLS_CARRY_NO_FRAGMENT
     _urls_carry_no_userinfo = _URLS_CARRY_NO_USERINFO
     # Attached last, so it wraps every validator above it.
     _repeats_no_value = _REPEATS_NO_VALUE
@@ -2354,6 +2391,7 @@ class WorkloadIssuer(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
             """
             return _build_allowing_plain_http(WorkloadIssuer, fields, values)
 
+    _urls_carry_no_fragment = _URLS_CARRY_NO_FRAGMENT
     _urls_carry_no_userinfo = _URLS_CARRY_NO_USERINFO
     _waiver_comes_from_code = _WAIVER_COMES_FROM_CODE
     _urls_state_their_transport = _URLS_STATE_THEIR_TRANSPORT
