@@ -2034,6 +2034,9 @@ class TestExchangeCodeNonceRevocation:
 
         assert len(httpx_mock.get_requests()) == 1
         assert "stay valid" in caplog.text
+        # A configuration carries no revocation endpoint where the provider published none, and where it
+        # published one this library will not fetch, so the warning states the condition and not a cause.
+        assert "the provider configuration carries no revocation endpoint" in caplog.text
 
     @pytest.mark.parametrize(
         "failure_type", [ConfigurationError, RevocationError, RuntimeError], ids=["library", "revocation", "unexpected"]

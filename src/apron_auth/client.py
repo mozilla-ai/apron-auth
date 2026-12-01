@@ -917,7 +917,8 @@ class _OAuthClientBase:
         revocation_url = self._config.revocation_url
         if not revocation_url:
             logger.warning(
-                "tokens from a refused token response stay valid, because the provider has no revocation endpoint"
+                "tokens from a refused token response stay valid, because the provider configuration "
+                "carries no revocation endpoint"
             )
             return
         await self._revoke_all(tokens, host=urlparse(revocation_url).hostname)
