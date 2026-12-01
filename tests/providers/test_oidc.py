@@ -504,22 +504,14 @@ class TestHttpsRequirement:
         with pytest.raises(ConfigurationError, match=f"{field} must use https"):
             ServerMetadata(**base)
 
-    @pytest.mark.parametrize(
-        ("field", "value", "label"),
-        [
-            ("issuer", "https://issuer.example.com/?q=1", "issuer"),
-            ("jwks_url", "https://issuer.example.com/jwks#fragment", "signing key set"),
-        ],
-        ids=["issuer with a query", "key set with a fragment"],
-    )
-    def test_preset_states_the_url_rules_the_models_do_not(self, field: str, value: str, label: str) -> None:
-        """A model states what a scheme must say. The shape of the URL is stated here."""
-        with pytest.raises(ConfigurationError, match=label):
+    def test_the_preset_states_the_issuer_rule_discovery_adds(self) -> None:
+        """A model holds every URL to what the specifications agree on. A query on an issuer is this layer's."""
+        with pytest.raises(ConfigurationError, match="issuer"):
             preset(
                 client_id=CLIENT_ID,
                 client_secret=CLIENT_SECRET,
                 scopes=[],
-                metadata=metadata(**{field: value}),
+                metadata=metadata(issuer="https://issuer.example.com/?q=1"),
             )
 
     def test_preset_waives_nothing_without_the_opt_in(self) -> None:
