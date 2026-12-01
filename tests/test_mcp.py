@@ -1677,6 +1677,23 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
 
         assert meta.token_url == "https://auth.example.com/token"
 
+    async def test_the_callers_policy_is_asked_about_each_url_once(self, httpx_mock: HTTPXMock) -> None:
+        """A policy spending a budget per URL would otherwise refuse a server its own hint had cleared."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+        seen: list[str] = []
+
+        def validator(url: str) -> None:
+            if url in seen:
+                raise ValueError(_VALIDATOR_MESSAGE)
+            seen.append(url)
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
+        assert meta.token_url == "https://auth.example.com/token"
+        assert sorted(seen) == sorted(set(seen))
+
     async def test_a_hint_the_callers_transport_refuses_loses_its_turn(self) -> None:
         """A DNS-pinning transport is the real defense, so a server naming an internal host must not end it."""
 

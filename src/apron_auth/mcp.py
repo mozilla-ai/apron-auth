@@ -163,16 +163,22 @@ class _DeclaredService(NamedTuple):
     resource: str
 
 
-class _FetchedMetadata(NamedTuple, Generic[_Declares]):
-    """A metadata document and what the URL that served it holds it to.
+# What a metadata fetch reads out of the document it finds: the service it describes, or nothing.
+_Reads = TypeVar("_Reads", _DeclaredService, None)
+
+
+class _FetchedMetadata(NamedTuple, Generic[_Declares, _Reads]):
+    """A metadata document, what the URL that served it holds it to, and what the fetch read from it.
 
     Attributes:
         document: The decoded document.
         must_declare: What the candidate that served the document holds it to.
+        read: What the fetch read out of the document, which is ``None`` for a fetch that reads nothing.
     """
 
     document: dict[str, Any]
     must_declare: _Declares
+    read: _Reads
 
 
 @unique
@@ -253,8 +259,6 @@ async def discover(
             requested; raising rejects that URL. Rejecting a URL fails
             discovery, except the ``resource_metadata_url`` hint, which loses
             its turn, and an optional endpoint, which is left absent.
-            NOTE: The same URL may be presented more than once, so the policy
-            must not depend on how many times it is called.
         transport_factory: Optional factory returning an httpx transport for a
             URL, letting the caller control the outbound connection (e.g. pin
             DNS to validated public IPs to prevent SSRF via rebinding).
@@ -303,7 +307,7 @@ async def discover(
         transport_factory,
         limits,
         prm_document,
-        hint_accepts=partial(_declares_a_usable_service, url_validator=url_validator),
+        reads=partial(_declared_service, url_validator=url_validator),
     )
     # No protected-resource metadata means the server's own origin was read as its authorization server,
     # which declares no resource identifier and leaves none to invent.
@@ -316,9 +320,8 @@ async def discover(
         _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=True)
     else:
         resource_meta = fetched.document
-        declared = _declared_service(resource_meta, fetched.must_declare, url_validator)
-        auth_server = declared.authorization_server
-        resource = declared.resource
+        auth_server = fetched.read.authorization_server
+        resource = fetched.read.resource
 
     asm_document = "authorization server metadata"
     fetched_server_meta = await _fetch_first_metadata(
@@ -327,6 +330,7 @@ async def discover(
         transport_factory,
         limits,
         asm_document,
+        reads=_reads_nothing,
     )
     if isinstance(fetched_server_meta, _MetadataOutcome):
         raise _no_document_error(asm_document, fetched_server_meta)
@@ -661,7 +665,7 @@ def cimd_client_id(url: str) -> str:
 
 
 def _declared_service(
-    document: dict[str, Any], must_declare: str, url_validator: UrlValidator | None
+    document: dict[str, Any], must_declare: str, *, url_validator: UrlValidator | None
 ) -> _DeclaredService:
     """Return what a protected-resource document states about the service it describes.
 
@@ -747,28 +751,9 @@ def _declared_resource(document: dict[str, Any], must_declare: str) -> str:
     return resource
 
 
-def _declares_a_usable_service(
-    document: dict[str, Any], must_declare: str, *, url_validator: UrlValidator | None
-) -> bool:
-    """Return whether a protected-resource document states what reaching its service needs.
-
-    This answers the question :func:`_declared_service` answers by refusing, so the two cannot disagree
-    about which documents describe a usable service. A refusal the caller's own policy raised is one
-    answer among them, because a service the caller will not reach is no service the caller can use.
-
-    Args:
-        document: The decoded protected-resource metadata.
-        must_declare: The identifier the document must declare.
-        url_validator: Optional policy invoked on the authorization server the document declares.
-
-    Returns:
-        Whether the document states a usable service.
-    """
-    try:
-        _declared_service(document, must_declare, url_validator)
-    except OAuthError:
-        return False
-    return True
+def _reads_nothing(document: dict[str, Any], must_declare: None) -> None:
+    """Read nothing out of a metadata document, for a fetch that holds it to no statement of its own."""
+    del document, must_declare
 
 
 def _issued_registration(stated: _StatedRegistration | _UnusableRegistration) -> ClientRegistration:
@@ -1510,8 +1495,8 @@ async def _fetch_first_metadata(
     limits: RequestLimits,
     what: str,
     *,
-    hint_accepts: Callable[[dict[str, Any], _Declares], bool] | None = None,
-) -> _FetchedMetadata[_Declares] | _MetadataOutcome:
+    reads: Callable[[dict[str, Any], _Declares], _Reads],
+) -> _FetchedMetadata[_Declares, _Reads] | _MetadataOutcome:
     """Fetch the first candidate URL that yields a JSON object, or state why none did.
 
     Tries each URL in order through a per-URL client from ``transport_factory``,
@@ -1526,18 +1511,19 @@ async def _fetch_first_metadata(
         transport_factory: Optional factory controlling the outbound connection.
         limits: The limits in force for each candidate's fetch.
         what: The document this fetches, for the error and the debug lines.
-        hint_accepts: Whether a document a hint served can be used. A hint whose document is not
-            accepted loses its turn. A candidate that is no hint is never asked, because its document
-            decides the fetch.
+        reads: What this fetch reads out of a decoded document, which refuses a document it cannot read.
+            A refusal of a hint's document costs the hint its turn, and a refusal of any other
+            candidate's decides the fetch, so one rule covers a URL and the document it served.
 
     Returns:
         The first candidate's body that is a JSON object, with what the candidate that served it holds
-        the document to, or, where no candidate yielded one, the fault that says most about the document
-        and what it says about a retry.
+        the document to and what ``reads`` read from it, or, where no candidate yielded one, the fault
+        that says most about the document and what it says about a retry.
 
     Raises:
         ConfigurationError: If a candidate the caller chose, and that is no hint, cannot be used.
-        McpDiscoveryError: If a candidate the other side chose, and that is no hint, cannot be used.
+        McpDiscoveryError: If a candidate the other side chose, and that is no hint, cannot be used, or
+            if ``reads`` refuses the document a candidate that is no hint served.
         OAuthError: As a caller's own hook raised it, for a candidate that is no hint.
     """
     observed: list[_MetadataOutcome] = []
@@ -1586,10 +1572,14 @@ async def _fetch_first_metadata(
                 observed.append(unreadable)
                 continue
             if isinstance(payload, dict):
-                if candidate.is_hint and hint_accepts is not None and not hint_accepts(payload, candidate.must_declare):
+                try:
+                    read = reads(payload, candidate.must_declare)
+                except OAuthError:
+                    if not candidate.is_hint:
+                        raise
                     logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
                     continue
-                return _FetchedMetadata(payload, candidate.must_declare)
+                return _FetchedMetadata(payload, candidate.must_declare, read)
             logger.debug("MCP discovery: %s returned a non-object JSON body", what)
             observed.append(unreadable)
     return _reported_outcome(observed)
