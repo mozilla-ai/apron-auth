@@ -1566,15 +1566,16 @@ class ServerMetadata(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
     the RFC 9728 protected-resource identifier. Holds no client identity — only
     the server-advertised facts.
 
-    A field the server does not advertise is left at its default.
+    A field with no value in force is left at its default.
 
     Attributes:
         authorize_url: The authorization endpoint URL.
         token_url: The token endpoint URL.
-        registration_url: The dynamic client registration endpoint, or
-            ``None`` when the server advertises none.
-        revocation_url: The token revocation endpoint, or ``None`` when the
-            server advertises none.
+        registration_url: The dynamic client registration endpoint to use,
+            or ``None`` where there is none to use.
+        revocation_url: The token revocation endpoint to use, or ``None``
+            where there is none to use. A token this metadata's issuer granted
+            cannot be revoked through it then.
         scopes_supported: The scopes the server advertises support for;
             empty when it advertises none.
         code_challenge_methods: The PKCE code-challenge methods the server
