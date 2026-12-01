@@ -107,6 +107,37 @@ def authority_credential(url: str) -> AuthorityCredential:
     return AuthorityCredential.PRESENT
 
 
+def has_fragment(value: str) -> bool:
+    """Report whether a value carries a fragment.
+
+    The delimiter is read rather than the component a parser reports. A value ending in the delimiter
+    carries an empty fragment, which a parser reports as no component at all, so a rule reading the
+    component accepts a value that states one.
+
+    Args:
+        value: The value to read.
+
+    Returns:
+        Whether the value carries a fragment.
+    """
+    return "#" in value
+
+
+def has_query(value: str) -> bool:
+    """Report whether a value carries a query.
+
+    The delimiter is read rather than the component a parser reports, for the reason given for a
+    fragment in :func:`has_fragment`.
+
+    Args:
+        value: The value to read.
+
+    Returns:
+        Whether the value carries a query.
+    """
+    return "?" in value
+
+
 def host_name(host: str) -> str:
     """Return the host without trailing dots, which name the same host.
 
@@ -262,7 +293,7 @@ def resource_indicator_fault(resource: str) -> ResourceIndicatorFault | None:
     Returns:
         The fault that disqualifies the value, or None when it qualifies.
     """
-    if "#" in resource:
+    if has_fragment(resource):
         return ResourceIndicatorFault.FRAGMENT
     if not _URI_REPERTOIRE.match(resource):
         return ResourceIndicatorFault.MALFORMED

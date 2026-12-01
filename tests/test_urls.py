@@ -13,6 +13,7 @@ import pytest
 
 from apron_auth._urls import (
     ResourceIndicatorFault,
+    has_fragment,
     is_loopback_host,
     is_plain_http,
     matches_suffix,
@@ -23,6 +24,34 @@ from apron_auth._urls import (
     uses_allowed_transport,
     uses_secure_transport,
 )
+
+
+class TestHasFragment:
+    """Test the rule that reads the delimiter rather than the component a parser reports."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("https://app.example.com/cb#frag", id="named"),
+            pytest.param("https://app.example.com/cb#", id="empty"),
+            pytest.param("https://app.example.com/cb?q=1#frag", id="after-a-query"),
+            pytest.param("#", id="the-delimiter-alone"),
+        ],
+    )
+    def test_a_value_carrying_the_delimiter_has_a_fragment(self, url: str) -> None:
+        assert has_fragment(url) is True
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("https://app.example.com/cb", id="no-delimiter"),
+            pytest.param("https://app.example.com/cb?q=1", id="a-query-is-not-a-fragment"),
+            pytest.param("https://app.example.com/cb?q=%23frag", id="an-encoded-delimiter-in-a-query"),
+            pytest.param("", id="empty"),
+        ],
+    )
+    def test_a_value_carrying_no_delimiter_has_none(self, url: str) -> None:
+        assert has_fragment(url) is False
 
 
 class TestIsLoopbackHost:

@@ -832,6 +832,29 @@ class TestDiscover:
 
         assert exc_info.value.kind is FailureKind.REFUSED
 
+    @pytest.mark.parametrize(
+        "member",
+        ["authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint"],
+    )
+    async def test_discovered_endpoint_with_a_fragment_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:
+        """A fragment in a document is the server's fault, so the refusal names the member it states."""
+        endpoint = "https://auth.example.com/endpoint#fragment"
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: endpoint}))
+
+        with pytest.raises(McpDiscoveryError, match=rf"fragment \({member}\)") as exc_info:
+            await discover("https://mcp.example.com")
+
+        assert exc_info.value.kind is FailureKind.REFUSED
+
+    async def test_a_server_url_with_a_fragment_is_refused_as_the_callers_own(self, httpx_mock: HTTPXMock) -> None:
+        """The same rule on a value the caller passed names the caller's configuration instead."""
+        with pytest.raises(ConfigurationError, match=r"fragment \(server_url\)") as exc_info:
+            await discover("https://mcp.example.com#fragment")
+
+        assert exc_info.value.kind is FailureKind.CONFIGURATION
+        assert httpx_mock.get_requests() == []
+
     async def test_issuer_is_checked_before_any_other_member_is_read(self, httpx_mock: HTTPXMock) -> None:
         """A document with the wrong issuer is untrusted as a whole, so its endpoints never reach the URL policy."""
         seen: list[str] = []
@@ -2534,6 +2557,29 @@ class TestRegisterClient:
         redirect_uri = "https://user:pw@app.example.com/cb"  # pragma: allowlist secret
 
         with pytest.raises(ConfigurationError, match=r"userinfo \(redirect_uri\)") as exc_info:
+            await register_client(_REGISTER_URL, redirect_uri)
+
+        assert exc_info.value.kind is FailureKind.CONFIGURATION
+        assert httpx_mock.get_requests() == []
+
+    async def test_registration_url_with_a_fragment_is_refused(self, httpx_mock: HTTPXMock) -> None:
+        """The endpoint URL is the caller's own argument, so the refusal names their configuration."""
+        with pytest.raises(ConfigurationError, match=r"fragment \(registration_url\)") as exc_info:
+            await register_client(f"{_REGISTER_URL}#fragment", _REDIRECT_URI)
+
+        assert exc_info.value.kind is FailureKind.CONFIGURATION
+        assert httpx_mock.get_requests() == []
+
+    @pytest.mark.parametrize(
+        "redirect_uri",
+        [
+            pytest.param("https://app.example.com/cb#frag", id="fragment"),
+            pytest.param("https://app.example.com/cb#", id="empty-fragment"),
+        ],
+    )
+    async def test_redirect_uri_with_a_fragment_is_refused(self, httpx_mock: HTTPXMock, redirect_uri: str) -> None:
+        """RFC 6749 section 3.1.2 forbids a fragment, and the URI is registered at the server as written."""
+        with pytest.raises(ConfigurationError, match=r"fragment \(redirect_uri\)") as exc_info:
             await register_client(_REGISTER_URL, redirect_uri)
 
         assert exc_info.value.kind is FailureKind.CONFIGURATION
