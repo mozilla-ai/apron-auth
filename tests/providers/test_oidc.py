@@ -270,14 +270,24 @@ class TestDiscover:
         with pytest.raises(OidcDiscoveryError, match="names no signing key set"):
             await discover(ISSUER)
 
-    async def test_refuses_a_document_missing_an_endpoint(self, httpx_mock: HTTPXMock):
-        """A document without the token endpoint cannot drive the code flow."""
+    @pytest.mark.parametrize(
+        ("field", "label"),
+        [
+            ("authorization_endpoint", "authorization endpoint"),
+            ("token_endpoint", "token endpoint"),
+        ],
+    )
+    async def test_refuses_a_document_missing_a_required_endpoint(
+        self, httpx_mock: HTTPXMock, field: str, label: str
+    ) -> None:
+        """A document missing one cannot drive the code flow, and the refusal names which one is missing."""
         payload = document()
-        del payload["token_endpoint"]
+        del payload[field]
         httpx_mock.add_response(url=DOCUMENT_URL, json=payload)
 
-        with pytest.raises(OidcDiscoveryError, match="missing an endpoint"):
+        with pytest.raises(OidcDiscoveryError, match=f"names no {label}") as exc_info:
             await discover(ISSUER)
+        assert exc_info.value.kind is FailureKind.REFUSED
 
     async def test_reports_a_non_200_document(self, httpx_mock: HTTPXMock):
         """A non-200 response is a discovery failure, reported with its status."""

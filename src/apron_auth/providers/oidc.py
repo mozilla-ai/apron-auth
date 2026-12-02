@@ -198,16 +198,11 @@ async def discover(
 
     require_openid_issuer(document, issuer)
 
-    authorize_url = document.get("authorization_endpoint")
-    token_url = document.get("token_endpoint")
-    if authorize_url is None or token_url is None:
-        msg = "OpenID provider configuration is missing an endpoint"
-        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
-    authorize_url = require_url(
-        authorize_url, field="authorization endpoint", allow_insecure_http=allow_insecure_http, caller_supplied=False
+    authorize_url = required_member_url(
+        document, key="authorization_endpoint", field="authorization endpoint", allow_insecure_http=allow_insecure_http
     )
-    token_url = require_url(
-        token_url, field="token endpoint", allow_insecure_http=allow_insecure_http, caller_supplied=False
+    token_url = required_member_url(
+        document, key="token_endpoint", field="token endpoint", allow_insecure_http=allow_insecure_http
     )
     jwks_url = required_member_url(
         document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http
