@@ -1169,7 +1169,8 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     library will not fetch therefore costs that endpoint alone rather than ending discovery, whether this
     library's own rules or the caller's policy refused it, and whether the value is a URL at all.
     A document stating the member at all and a document stating none are different answers, so only the
-    first is logged, and it is logged at WARNING because the return value cannot tell them apart.
+    first is logged, because the return value cannot tell them apart. A value this library refused is
+    logged at WARNING, and a null at DEBUG, because a null carries no mistake for an operator to correct.
 
     NOTE: An absent revocation endpoint leaves a token this library cannot revoke, which the revocation
     path reports when it reaches one.
@@ -1186,15 +1187,18 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     if member not in document:
         return None
     url = document[member]
+    # A null is how a serializer writes a field it holds no value for, so it is recorded. Any other
+    # unusable value is a mistake an operator should see.
+    record = logger.debug if url is None else logger.warning
     # A refusal's own text can name a caller's policy, so only the member is stated.
-    dropped = "MCP discovery: authorization server metadata states a %s this library will not use"
+    message = "MCP discovery: authorization server metadata states a %s this library will not use"
     if not isinstance(url, str):
-        logger.warning(dropped, member)
+        record(message, member)
         return None
     try:
         _validate_url(url, url_validator, subject=member, caller_supplied=False)
     except OAuthError:
-        logger.warning(dropped, member)
+        record(message, member)
         return None
     return url
 

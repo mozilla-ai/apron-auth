@@ -75,7 +75,6 @@ UNUSABLE_ENDPOINTS = (
     pytest.param(f"{ISSUER}/x#frag", id="a fragment"),
     pytest.param(CREDENTIALED_ENDPOINT, id="userinfo"),
     pytest.param(42, id="a number"),
-    pytest.param(None, id="a JSON null"),
 )
 # Codes that differ from ``insufficient_scope`` by a prefix, a suffix, padding or letter case.
 NEAR_MISS_SCOPE_CODES = ("x_insufficient_scope", "insufficient_scope_v2", " insufficient_scope", "Insufficient_Scope")
@@ -703,6 +702,19 @@ class TestUrlValidation:
 
         dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.WARNING]
+
+    async def test_a_null_optional_endpoint_is_recorded_rather_than_warned_about(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A null is how a serializer writes a field it holds no value for, so it does not shout."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=None))
+
+        with caplog.at_level(logging.DEBUG, logger="apron_auth.providers.oidc"):
+            discovered = await discover(ISSUER)
+
+        assert discovered.revocation_url is None
+        dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.DEBUG]
 
     async def test_an_optional_endpoint_the_document_omits_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
