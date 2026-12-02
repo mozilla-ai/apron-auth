@@ -162,6 +162,11 @@ async def discover(
     A document that does not declare ``issuer`` as its own is refused (OpenID Connect Discovery 1.0, section 4.3).
     Every later ``iss`` check therefore compares against an issuer the caller chose.
 
+    A URL this library will not fetch costs the smallest thing that still leaves a usable answer.
+    The authorization endpoint, the token endpoint and the signing key set are required, so one of those
+    ends discovery. Every other endpoint is required by nothing, so one of those is stated as ``None``
+    and discovery succeeds.
+
     Args:
         issuer: The issuer identifier, which the document must also name.
             It is the value an operator configures, and an authorization response's ``iss`` is checked against it.
@@ -177,7 +182,7 @@ async def discover(
             It is for local development only, and it logs a WARNING for each URL it lets through.
 
     Returns:
-        The discovered metadata, including the userinfo endpoint.
+        The discovered metadata, stating each optional endpoint the document named a usable URL for.
 
     Raises:
         OidcDiscoveryError: If the issuer is malformed, or a URL is not ``https`` and ``allow_insecure_http`` is unset.

@@ -148,6 +148,7 @@ def required_member_url(document: dict[str, Any], *, key: str, field: str, allow
     Raises:
         OidcDiscoveryError: If the document names nothing at ``key``, or names an unacceptable URL.
     """
+    # The member is required, so an omitted one, a null and an empty string are the same answer.
     value = document.get(key)
     if value is None or value == "":
         msg = f"OpenID provider configuration names no {field}"
@@ -156,27 +157,31 @@ def required_member_url(document: dict[str, Any], *, key: str, field: str, allow
 
 
 def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
-    """Validate an optional endpoint when the document names one.
+    """Return the URL an optional member of a fetched document names, or ``None`` where it names none usable.
 
-    The endpoint is a member of a fetched document.
-    An unacceptable one is a refusal of what the provider published, not a fault in the caller's configuration.
+    The member is optional, so the document is complete without it. A value this library will not fetch
+    therefore costs that one member rather than the whole document, whether the value is a URL at all.
+    A document stating the member at all and a document omitting it are different answers, so only the
+    first is logged, and it is logged at WARNING because the return value cannot tell them apart.
 
     Args:
         document: The configuration document.
         key: The document member to read.
-        field: What the endpoint is, for errors.
-        allow_insecure_http: Let an ``http`` endpoint through, logging a WARNING.
+        field: What the URL is, for the warning.
+        allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
 
     Returns:
-        The endpoint, or ``None`` when the document omits it or gives an empty string.
-
-    Raises:
-        OidcDiscoveryError: If the member is present and not empty, but not an acceptable URL.
+        The URL, or ``None`` where the document omits the member or names none this library can fetch.
     """
-    value = document.get(key)
-    if value is None or value == "":
+    # A member written as null is stated rather than omitted, because a document stating one says
+    # something about it, so it states a value this library cannot fetch.
+    if key not in document:
         return None
-    return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
+    try:
+        return require_url(document[key], field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
+    except OidcDiscoveryError:
+        logger.warning("OpenID provider configuration states no %s this library can fetch", field)
+        return None
 
 
 async def fetch_document(url: str, transport_factory: TransportFactory | None, limits: RequestLimits) -> dict[str, Any]:
