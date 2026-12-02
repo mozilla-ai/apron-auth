@@ -1147,7 +1147,7 @@ def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlVa
     library will not fetch therefore costs that endpoint alone rather than ending discovery, whether this
     library's own rules or the caller's policy refused it, and whether the value is a URL at all.
     A document stating the member at all and a document stating none are different answers, so only the
-    first is logged.
+    first is logged, and it is logged at WARNING because the return value cannot tell them apart.
 
     NOTE: An absent revocation endpoint leaves a token this library cannot revoke, which the revocation
     path reports when it reaches one.
@@ -1168,12 +1168,12 @@ def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlVa
     # A refusal's own text can name a caller's policy, so only the member is stated.
     dropped = "MCP discovery: authorization server metadata states no %s this library can fetch"
     if not isinstance(url, str):
-        logger.debug(dropped, member)
+        logger.warning(dropped, member)
         return None
     try:
         _validate_url(url, url_validator, subject=member, caller_supplied=False)
     except OAuthError:
-        logger.debug(dropped, member)
+        logger.warning(dropped, member)
         return None
     return url
 

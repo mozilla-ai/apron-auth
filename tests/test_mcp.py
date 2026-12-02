@@ -1825,10 +1825,11 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(revocation_endpoint=value))
 
-        with caplog.at_level(logging.DEBUG, logger="apron_auth.mcp"):
+        with caplog.at_level(logging.WARNING, logger="apron_auth.mcp"):
             await discover("https://mcp.example.com")
 
-        assert any("revocation_endpoint" in message for message in caplog.messages)
+        dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.WARNING]
 
     async def test_an_endpoint_the_document_states_not_at_all_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
@@ -1841,7 +1842,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
             meta = await discover("https://mcp.example.com")
 
         assert meta.revocation_url is None
-        assert not any("revocation_endpoint" in message for message in caplog.messages)
+        assert not any("revocation_endpoint" in record.getMessage() for record in caplog.records)
 
     async def test_a_usable_optional_endpoint_still_reaches_the_caller(self, httpx_mock: HTTPXMock) -> None:
         """The rule drops what cannot be fetched, so it must not drop what can."""
