@@ -185,9 +185,10 @@ async def discover(
         The discovered metadata, stating each optional endpoint the document named a usable URL for.
 
     Raises:
-        OidcDiscoveryError: If the issuer is malformed, or a URL is not ``https`` and ``allow_insecure_http`` is unset.
-            It is also raised if the document cannot be fetched or parsed, omits a required endpoint,
-            names no signing key set, or does not declare ``issuer`` as its own.
+        OidcDiscoveryError: If the issuer or the document URL is malformed, or is not ``https`` while
+            ``allow_insecure_http`` is unset.
+            It is also raised if the document cannot be fetched or parsed, does not declare ``issuer``
+            as its own, or names no URL this library can fetch for a required member.
     """
     url = discovery_url(issuer, allow_insecure_http=allow_insecure_http)
     if document_url is not None:
