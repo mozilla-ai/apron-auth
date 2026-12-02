@@ -1486,6 +1486,25 @@ def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryErro
     return McpDiscoveryError(f"{what} {outcome.fault.value}", kind=outcome.kind)
 
 
+def _hint_loses_its_turn(candidate: _Candidate[Any], what: str) -> bool:
+    """Return whether a candidate that cannot be used costs only its turn, logging the skip where it does.
+
+    A hint is what the well-known locations are the fallback for, so a hint this library will not fetch
+    leaves those candidates to try rather than deciding the fetch. Every other candidate decides it.
+
+    Args:
+        candidate: The candidate that cannot be used.
+        what: The document being fetched, for the debug line.
+
+    Returns:
+        Whether the remaining candidates should be tried.
+    """
+    if not candidate.is_hint:
+        return False
+    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
+    return True
+
+
 async def _fetch_first_metadata(
     candidates: Sequence[_Candidate[_Declares]],
     url_validator: UrlValidator | None,
@@ -1534,9 +1553,8 @@ async def _fetch_first_metadata(
             _validate_url(url, url_validator, subject=subject, caller_supplied=caller_supplied)
             client = _opened_client(url, transport_factory, limits, subject=subject, error_cls=McpDiscoveryError)
         except OAuthError:
-            if not candidate.is_hint:
+            if not _hint_loses_its_turn(candidate, what):
                 raise
-            logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
             continue
         async with client:
             try:
@@ -1544,8 +1562,7 @@ async def _fetch_first_metadata(
             except httpx.InvalidURL as exc:
                 # A URL the client refuses is malformed input rather than a dead candidate, so it ends the
                 # fetch, unless it is the hint, which cannot decide the fetch however it proves unusable.
-                if candidate.is_hint:
-                    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
+                if _hint_loses_its_turn(candidate, what):
                     continue
                 error_cls, error_kind = _url_fault(caller_supplied=caller_supplied)
                 raise error_cls(_malformed_url_message(subject), kind=error_kind) from exc
@@ -1574,9 +1591,8 @@ async def _fetch_first_metadata(
                 try:
                     read = reads(payload, candidate.must_declare, url_validator)
                 except OAuthError:
-                    if not candidate.is_hint:
+                    if not _hint_loses_its_turn(candidate, what):
                         raise
-                    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
                     continue
                 return _FetchedMetadata(payload, candidate.must_declare, read)
             logger.debug("MCP discovery: %s returned a non-object JSON body", what)
