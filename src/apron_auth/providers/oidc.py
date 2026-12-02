@@ -82,7 +82,13 @@ from apron_auth.models import (
 )
 from apron_auth.providers._identity_requests import identity_client, identity_transport
 from apron_auth.providers._jwks import IssuerSigningKeys
-from apron_auth.providers._openid_documents import fetch_document, optional_url, require_openid_issuer, require_url
+from apron_auth.providers._openid_documents import (
+    fetch_document,
+    optional_member_url,
+    require_openid_issuer,
+    require_url,
+    required_member_url,
+)
 from apron_auth.providers._presets import scope_sequence
 
 if TYPE_CHECKING:
@@ -197,18 +203,17 @@ async def discover(
     token_url = require_url(
         token_url, field="token endpoint", allow_insecure_http=allow_insecure_http, caller_supplied=False
     )
-    jwks_url = optional_url(document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http)
-    if jwks_url is None:
-        msg = "OpenID provider configuration names no signing key set"
-        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
+    jwks_url = required_member_url(
+        document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http
+    )
 
-    userinfo_url = optional_url(
+    userinfo_url = optional_member_url(
         document, key="userinfo_endpoint", field="userinfo endpoint", allow_insecure_http=allow_insecure_http
     )
-    revocation_url = optional_url(
+    revocation_url = optional_member_url(
         document, key="revocation_endpoint", field="revocation endpoint", allow_insecure_http=allow_insecure_http
     )
-    registration_url = optional_url(
+    registration_url = optional_member_url(
         document, key="registration_endpoint", field="registration endpoint", allow_insecure_http=allow_insecure_http
     )
 

@@ -37,7 +37,12 @@ from apron_auth.errors import (
 )
 from apron_auth.models import RequestLimits, SecretToken, UrlField, WorkloadIssuer
 from apron_auth.providers._jwks import IssuerSigningKeys, VerifiedToken
-from apron_auth.providers._openid_documents import fetch_document, optional_url, require_openid_issuer, require_url
+from apron_auth.providers._openid_documents import (
+    fetch_document,
+    require_openid_issuer,
+    require_url,
+    required_member_url,
+)
 from apron_auth.providers.oidc import discovery_url
 
 if TYPE_CHECKING:
@@ -289,17 +294,13 @@ class _TrustedIssuer:
         """
         document = await fetch_document(self._document_url, self._transport_factory, self._limits)
         require_openid_issuer(document, self._issuer)
-        jwks_url = optional_url(
+        return required_member_url(
             document,
             key="jwks_uri",
             field="signing key set",
             # A URL read out of a document was never held to the issuer model's rule, so it is held to it here.
             allow_insecure_http=_allows_plain_http(document.get("jwks_uri"), waived=self._plain_http_key_set),
         )
-        if jwks_url is None:
-            msg = "OpenID provider configuration names no signing key set"
-            raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
-        return jwks_url
 
     def _is_younger_than(self, moment: float | None, seconds: int) -> bool:
         """Return whether ``moment`` is set and less than ``seconds`` ago."""

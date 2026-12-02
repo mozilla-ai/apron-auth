@@ -129,7 +129,33 @@ def require_openid_issuer(document: dict[str, Any], expected: str) -> None:
         raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
 
-def optional_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
+def required_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str:
+    """Return the URL a required member of a fetched document names.
+
+    The member is required, so a document naming nothing usable there is incomplete and is refused.
+    An unacceptable URL is a refusal of what the provider published, not a fault in the
+    caller's configuration.
+
+    Args:
+        document: The configuration document.
+        key: The document member to read.
+        field: What the URL is, for the error and the warning.
+        allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
+
+    Returns:
+        The URL, once it passes.
+
+    Raises:
+        OidcDiscoveryError: If the document names nothing at ``key``, or names an unacceptable URL.
+    """
+    value = document.get(key)
+    if value is None or value == "":
+        msg = f"OpenID provider configuration names no {field}"
+        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
+    return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
+
+
+def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
     """Validate an optional endpoint when the document names one.
 
     The endpoint is a member of a fetched document.
