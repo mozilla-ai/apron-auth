@@ -1182,8 +1182,7 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     Returns:
         The URL, or ``None`` where the member states none this library will use.
     """
-    # A member written as null is stated rather than absent, because a document stating one says
-    # something about it, so it states a value this library cannot fetch.
+    # A null is a value the document states, so only an omitted member is silent.
     if member not in document:
         return None
     url = document[member]

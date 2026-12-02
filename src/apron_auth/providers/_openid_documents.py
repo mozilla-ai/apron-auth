@@ -159,8 +159,9 @@ def required_member_url(document: dict[str, Any], *, key: str, field: str, allow
 def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
     """Return the URL an optional member of a fetched document names, or ``None`` where it names none usable.
 
-    The member is optional, so the document is complete without it. A value this library will not fetch
-    therefore costs that one member rather than the whole document, whether the value is a URL at all.
+    The member is optional, so the document is complete without it. A value this library will not use
+    therefore costs that one member rather than the whole document, whether this library refused the URL
+    or the value is no URL at all.
     A document stating the member at all and a document omitting it are different answers, so only the
     first is logged, and it is logged at WARNING because the return value cannot tell them apart.
 
@@ -173,8 +174,7 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
     Returns:
         The URL, or ``None`` where the document omits the member or names none this library will use.
     """
-    # A member written as null is stated rather than omitted, because a document stating one says
-    # something about it, so it states a value this library cannot fetch.
+    # A null is a value the document states, so only an omitted member is silent.
     if key not in document:
         return None
     try:
