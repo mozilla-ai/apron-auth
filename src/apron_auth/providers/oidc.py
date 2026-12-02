@@ -317,7 +317,9 @@ def preset(
 
     Raises:
         ConfigurationError: If ``client_secret`` states no secret,
-            or the metadata names no issuer or no signing key set, or holds a URL that :func:`discover` would refuse.
+            or the metadata names no issuer or no signing key set, or names a URL this library refuses.
+            Every URL the metadata names is held to that rule, an optional endpoint included, because
+            the caller chose it.
             It is also raised if the provider advertises only token-endpoint auth methods this library cannot perform,
             or code-challenge methods that exclude ``S256``.
             These are configuration faults, not discovery failures, so they do not raise :class:`OidcDiscoveryError`.
@@ -418,7 +420,7 @@ def identity_handler(
 
     Raises:
         ConfigurationError: If the metadata names no issuer or no signing key set,
-            or its issuer, userinfo endpoint or signing key set is a URL that :func:`discover` would refuse.
+            or its issuer, userinfo endpoint or signing key set is a URL this library refuses.
     """
     if metadata.issuer is None:
         msg = "OpenID provider metadata names no issuer; an identity handler could not be bound to one"
@@ -490,7 +492,7 @@ class OidcIdentityHandler:
 
         Raises:
             ConfigurationError: If the issuer, the userinfo endpoint or the signing key set is a URL
-                that :func:`discover` would refuse.
+                this library refuses.
         """
         try:
             require_url(
