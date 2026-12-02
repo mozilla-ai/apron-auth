@@ -1158,7 +1158,7 @@ def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlVa
         url_validator: Optional policy invoked on the URL the member states.
 
     Returns:
-        The URL, or ``None`` where the member states none this library can fetch.
+        The URL, or ``None`` where the member states none this library will use.
     """
     # A member written as null is stated rather than absent, because a document stating one says
     # something about it, so it states a value this library cannot fetch.
@@ -1166,7 +1166,7 @@ def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlVa
         return None
     url = document[member]
     # A refusal's own text can name a caller's policy, so only the member is stated.
-    dropped = "MCP discovery: authorization server metadata states no %s this library can fetch"
+    dropped = "MCP discovery: authorization server metadata states a %s this library will not use"
     if not isinstance(url, str):
         logger.warning(dropped, member)
         return None

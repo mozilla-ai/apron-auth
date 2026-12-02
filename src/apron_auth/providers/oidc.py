@@ -188,7 +188,7 @@ async def discover(
         OidcDiscoveryError: If the issuer or the document URL is malformed, or is not ``https`` while
             ``allow_insecure_http`` is unset.
             It is also raised if the document cannot be fetched or parsed, does not declare ``issuer``
-            as its own, or names no URL this library can fetch for a required member.
+            as its own, or names no URL this library will use for a required member.
     """
     url = discovery_url(issuer, allow_insecure_http=allow_insecure_http)
     if document_url is not None:

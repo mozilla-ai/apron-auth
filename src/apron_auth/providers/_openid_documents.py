@@ -171,7 +171,7 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
         allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
 
     Returns:
-        The URL, or ``None`` where the document omits the member or names none this library can fetch.
+        The URL, or ``None`` where the document omits the member or names none this library will use.
     """
     # A member written as null is stated rather than omitted, because a document stating one says
     # something about it, so it states a value this library cannot fetch.
@@ -180,7 +180,7 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
     try:
         return require_url(document[key], field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
     except OidcDiscoveryError:
-        logger.warning("OpenID provider configuration states no %s this library can fetch", field)
+        logger.warning("OpenID provider configuration states a %s this library will not use", field)
         return None
 
 
