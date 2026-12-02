@@ -342,16 +342,10 @@ async def discover(
                 assert_never(exc.reason)
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
-    authorize_url = server_meta.get("authorization_endpoint")
-    token_url = server_meta.get("token_endpoint")
-    if not isinstance(authorize_url, str) or not isinstance(token_url, str):
-        msg = "authorization server metadata is missing an endpoint"
-        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-
-    for subject, url in (("authorization_endpoint", authorize_url), ("token_endpoint", token_url)):
-        _validate_url(url, url_validator, subject=subject, caller_supplied=False)
-    registration_url = _usable_endpoint(server_meta, "registration_endpoint", url_validator)
-    revocation_url = _usable_endpoint(server_meta, "revocation_endpoint", url_validator)
+    authorize_url = _required_endpoint(server_meta, "authorization_endpoint", url_validator)
+    token_url = _required_endpoint(server_meta, "token_endpoint", url_validator)
+    registration_url = _optional_endpoint(server_meta, "registration_endpoint", url_validator)
+    revocation_url = _optional_endpoint(server_meta, "revocation_endpoint", url_validator)
 
     try:
         code_challenge_methods = strict_str_list(server_meta, "code_challenge_methods_supported")
@@ -1140,7 +1134,35 @@ def _url_fault(*, caller_supplied: bool) -> tuple[type[OAuthError], FailureKind]
     return McpDiscoveryError, FailureKind.REFUSED
 
 
-def _usable_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str | None:
+def _required_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str:
+    """Return the URL a required authorization server endpoint states.
+
+    RFC 8414 section 2 requires the endpoint, so metadata stating no URL this library will use for it is
+    incomplete and ends discovery. The refusal names the member, which is what an operator reads in the
+    document.
+
+    Args:
+        document: The decoded authorization server metadata.
+        member: The required endpoint member to read.
+        url_validator: Optional policy invoked on the URL the member states.
+
+    Returns:
+        The URL, once it passes.
+
+    Raises:
+        McpDiscoveryError: If the member states no URL, or states one this library will not use.
+        OAuthError: As a caller's own hook raised it.
+    """
+    # The member is required, so an omitted one, a null and an empty string are the same answer.
+    url = document.get(member)
+    if not isinstance(url, str) or not url:
+        msg = f"authorization server metadata states no {member}"
+        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
+    _validate_url(url, url_validator, subject=member, caller_supplied=False)
+    return url
+
+
+def _optional_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str | None:
     """Return the URL an optional authorization server endpoint states, or ``None`` where it states none usable.
 
     RFC 8414 section 2 requires no such endpoint, so the metadata is complete without one. A value this

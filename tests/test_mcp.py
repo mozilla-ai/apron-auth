@@ -63,6 +63,15 @@ _DECLARED_USERINFO_SERVER = "https://operator:sesame@auth.example.com"  # pragma
 # An endpoint declared with a credential in its authority, which no URL discovery reads may carry.
 _DECLARED_USERINFO_ENDPOINT = "https://operator:sesame@auth.example.com/endpoint"  # pragma: allowlist secret
 
+# Stands for a member the document omits, so one list covers every way it states nothing.
+_OMITTED = object()
+# Each way a document can state nothing at all where an endpoint URL belongs.
+_STATES_NOTHING = (
+    pytest.param(_OMITTED, id="omitted"),
+    pytest.param(None, id="a JSON null"),
+    pytest.param("", id="an empty string"),
+)
+
 # Each value an authorization server document can state where an endpoint URL belongs that no request can use.
 _UNUSABLE_ENDPOINTS = (
     pytest.param("", id="an empty string"),
@@ -997,13 +1006,24 @@ class TestDiscover:
         # The document is refused where it is read, so the authorization server is never fetched.
         assert [str(request.url) for request in httpx_mock.get_requests()] == [_PRM_ROOT]
 
-    async def test_missing_token_endpoint_raises(self, httpx_mock: HTTPXMock) -> None:
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
+    @pytest.mark.parametrize("value", _STATES_NOTHING)
+    async def test_a_required_endpoint_stating_nothing_is_refused_by_name(
+        self, httpx_mock: HTTPXMock, member: str, value: object
+    ) -> None:
+        """The three ways of stating nothing are one answer, and the refusal names the member."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         payload = _asm_payload()
-        del payload["token_endpoint"]
+        if value is _OMITTED:
+            del payload[member]
+        else:
+            payload[member] = value
         httpx_mock.add_response(url=_ASM_ROOT, json=payload)
-        with pytest.raises(McpDiscoveryError, match="missing an endpoint"):
+
+        with pytest.raises(McpDiscoveryError, match=f"states no {member}") as exc_info:
             await discover("https://mcp.example.com")
+
+        assert exc_info.value.kind is FailureKind.REFUSED
 
     async def test_endpoint_with_an_unusable_port_is_a_discovery_error(self, httpx_mock: HTTPXMock) -> None:
         """A server-supplied endpoint with a bad port is refused at discovery, not at the first request to it."""
@@ -1503,7 +1523,7 @@ class TestAServerThatPublishesNoProtectedResourceMetadata:
         del payload["token_endpoint"]
         httpx_mock.add_response(url=_PRM_ROOT, status_code=404)
         httpx_mock.add_response(url=_ORIGIN_ASM, json=payload)
-        with pytest.raises(McpDiscoveryError, match="is missing an endpoint"):
+        with pytest.raises(McpDiscoveryError, match="states no token_endpoint"):
             await discover(_ORIGIN)
 
     async def test_no_resource_indicator_is_invented(self, httpx_mock: HTTPXMock) -> None:

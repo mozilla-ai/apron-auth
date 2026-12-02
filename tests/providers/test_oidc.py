@@ -57,6 +57,14 @@ CLIENT_ID = "otari"
 CLIENT_SECRET = SecretStr("s3cret")  # pragma: allowlist secret
 # An endpoint whose authority carries a credential, which a request would present as one.
 CREDENTIALED_ENDPOINT = "https://user:pw@idp.example/endpoint"  # pragma: allowlist secret
+# Stands for a member the document omits, so one list covers every way it states nothing.
+OMITTED = object()
+# Each way a document can state nothing at all where an endpoint URL belongs.
+STATES_NOTHING = (
+    pytest.param(OMITTED, id="omitted"),
+    pytest.param(None, id="a JSON null"),
+    pytest.param("", id="empty"),
+)
 # Every way a document can state an endpoint this library will not fetch.
 UNUSABLE_ENDPOINTS = (
     pytest.param("", id="empty"),
@@ -277,12 +285,16 @@ class TestDiscover:
             ("token_endpoint", "token endpoint"),
         ],
     )
-    async def test_refuses_a_document_missing_a_required_endpoint(
-        self, httpx_mock: HTTPXMock, field: str, label: str
+    @pytest.mark.parametrize("value", STATES_NOTHING)
+    async def test_refuses_a_required_endpoint_that_states_nothing(
+        self, httpx_mock: HTTPXMock, field: str, label: str, value: object
     ) -> None:
-        """A document missing one cannot drive the code flow, and the refusal names which one is missing."""
+        """The three ways of stating nothing are one answer, and the refusal names the member."""
         payload = document()
-        del payload[field]
+        if value is OMITTED:
+            del payload[field]
+        else:
+            payload[field] = value
         httpx_mock.add_response(url=DOCUMENT_URL, json=payload)
 
         with pytest.raises(OidcDiscoveryError, match=f"names no {label}") as exc_info:
