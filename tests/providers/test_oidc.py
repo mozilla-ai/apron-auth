@@ -491,6 +491,8 @@ class TestHttpsRequirement:
             discovered = await discover(issuer, allow_insecure_http=True)
 
         assert discovered.token_url == f"{issuer}/token"
+        # The opt-in accepts an optional endpoint rather than dropping it, so the caller still gets one.
+        assert discovered.userinfo_url == f"{issuer}/userinfo"
         assert "token endpoint is plain http" in caplog.text
         assert "issuer is plain http" in caplog.text
 
