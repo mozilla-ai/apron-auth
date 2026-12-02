@@ -479,8 +479,8 @@ class OidcIdentityHandler:
 
         Args:
             issuer: The issuer this handler serves. It refuses a config that names any other issuer.
-            userinfo_url: The provider's userinfo endpoint.
-                It is ``None`` when the provider advertises none, and identity then rests on the ID token alone.
+            userinfo_url: The provider's userinfo endpoint, or ``None`` where there is none to use.
+                This handler then reads no userinfo, and identity rests on the ID token alone.
             jwks_url: The issuer's signing key set, which every ID token must verify against.
             transport_factory: Optional factory controlling the outbound connections for userinfo and the key set.
             trust_email_verified: Report the issuer's ``email_verified`` claim, as :func:`identity_handler` describes.

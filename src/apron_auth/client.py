@@ -1065,9 +1065,9 @@ class _OAuthClientBase:
             ``True`` when the provider confirms revocation.
 
         Raises:
-            ConfigurationError: If the token is supplied as plain text, if the provider has no
-                revocation endpoint configured, or if the
-                handler refuses the configuration or the token it is given.
+            ConfigurationError: If the token is supplied as plain text, if the config carries no
+                revocation endpoint, or if the handler refuses the configuration or the token it
+                is given.
                 It chains nothing from the handler.
             RevocationError: If the revocation request fails or the
                 provider does not confirm it.

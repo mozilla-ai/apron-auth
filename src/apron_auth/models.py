@@ -1597,9 +1597,10 @@ class ServerMetadata(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
             ``None`` when this metadata was built by hand, or discovered from a
             server that publishes no protected-resource document.
             This is the canonical URI to which a token's audience is bound.
-        userinfo_url: The OpenID Connect userinfo endpoint, or ``None`` when the metadata omits it.
-            An OpenID provider need not advertise one.
-        jwks_url: The issuer's JSON Web Key Set (JWKS) URL, or ``None`` when the metadata omits it.
+        userinfo_url: The OpenID Connect userinfo endpoint to use, or ``None``
+            where there is none to use.
+        jwks_url: The issuer's JSON Web Key Set (JWKS) URL to use, or ``None``
+            where there is none to use.
         allow_insecure_http_for: The URL fields this metadata accepts plain HTTP for. Empty by
             default, and stated only through :meth:`unsafe.allow_plain_http`, so a waiver read back
             out of storage is refused. A loopback host needs no waiver, because a request to one
