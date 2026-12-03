@@ -1074,8 +1074,10 @@ class _OAuthClientBase:
                 It chains nothing from the handler.
         """
         refuse_plain_text(token, "token", SecretToken)
+        # NOTE: A caller's own handler is reached below and is under no obligation to check this, so the
+        # rule runs here as well as in the handlers this library supplies.
         if not self._config.revocation_url:
-            msg = "revocation_url is not configured for this provider"
+            msg = "the provider configuration carries no revocation endpoint"
             raise ConfigurationError(msg)
 
         handler = self._revocation_handler
