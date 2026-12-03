@@ -1174,7 +1174,8 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     library's own rules or the caller's policy refused it, and whether the value is a URL at all.
     A document stating the member at all and a document stating none are different answers, so only the
     first is logged, because the return value cannot tell them apart. A value this library refused is
-    logged at WARNING, and a null at DEBUG, because a null carries no mistake for an operator to correct.
+    logged at WARNING. A member holding no value is logged at DEBUG, because it carries no mistake for
+    an operator to correct.
 
     Args:
         document: The decoded authorization server metadata.
@@ -1184,22 +1185,24 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     Returns:
         The URL, or ``None`` where the member states none this library will use.
     """
-    # A null is a value the document states, so only an omitted member is silent.
+    # A member the document states holds a value, so only an omitted member is silent.
     if member not in document:
         return None
     url = document[member]
-    # A null is how a serializer writes a field it holds no value for, so it is recorded. Any other
-    # unusable value is a mistake an operator should see.
-    record = logger.debug if url is None else logger.warning
+    # A null and an empty string are what a serializer writes for a field it holds no value for, so
+    # neither states a mistake an operator could correct.
+    if url is None or url == "":
+        logger.debug("MCP discovery: authorization server metadata states no value for %s", member)
+        return None
     # A refusal's own text can name a caller's policy, so only the member is stated.
-    message = "MCP discovery: authorization server metadata states a %s this library will not use"
+    refused = "MCP discovery: authorization server metadata states a %s this library will not use"
     if not isinstance(url, str):
-        record(message, member)
+        logger.warning(refused, member)
         return None
     try:
         _validate_url(url, url_validator, subject=member, caller_supplied=False)
     except OAuthError:
-        record(message, member)
+        logger.warning(refused, member)
         return None
     return url
 

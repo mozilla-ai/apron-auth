@@ -164,7 +164,8 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
     or the value is no URL at all.
     A document stating the member at all and a document omitting it are different answers, so only the
     first is logged, because the return value cannot tell them apart. A value this library refused is
-    logged at WARNING, and a null at DEBUG, because a null carries no mistake for an operator to correct.
+    logged at WARNING. A member holding no value is logged at DEBUG, because it carries no mistake for
+    an operator to correct.
 
     Args:
         document: The configuration document.
@@ -175,17 +176,19 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
     Returns:
         The URL, or ``None`` where the document omits the member or names none this library will use.
     """
-    # A null is a value the document states, so only an omitted member is silent.
+    # A member the document states holds a value, so only an omitted member is silent.
     if key not in document:
         return None
     value = document[key]
+    # A null and an empty string are what a serializer writes for a field it holds no value for, so
+    # neither states a mistake an operator could correct.
+    if value is None or value == "":
+        logger.debug("OpenID provider configuration states no value for the %s", field)
+        return None
     try:
         return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
     except OidcDiscoveryError:
-        # A null is how a serializer writes a field it holds no value for, so it is recorded. Any other
-        # unusable value is a mistake an operator should see.
-        record = logger.debug if value is None else logger.warning
-        record("OpenID provider configuration states a %s this library will not use", field)
+        logger.warning("OpenID provider configuration states a %s this library will not use", field)
         return None
 
 

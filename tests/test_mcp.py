@@ -65,16 +65,16 @@ _DECLARED_USERINFO_ENDPOINT = "https://operator:sesame@auth.example.com/endpoint
 
 # Stands for a member the document omits, so one list covers every way it states nothing.
 _OMITTED = object()
-# Each way a document can state nothing at all where an endpoint URL belongs.
-_STATES_NOTHING = (
-    pytest.param(_OMITTED, id="omitted"),
+# Each way a document can state a member that holds no value to fetch.
+_STATES_NO_VALUE = (
     pytest.param(None, id="a JSON null"),
     pytest.param("", id="an empty string"),
 )
+# Each way a document can state nothing at all where an endpoint URL belongs.
+_STATES_NOTHING = (pytest.param(_OMITTED, id="omitted"), *_STATES_NO_VALUE)
 
 # Each value an authorization server document can state where an endpoint URL belongs that no request can use.
 _UNUSABLE_ENDPOINTS = (
-    pytest.param("", id="an empty string"),
     pytest.param("   ", id="whitespace"),
     pytest.param(42, id="no string at all"),
     pytest.param("http://auth.example.com/endpoint", id="no https"),
@@ -1806,7 +1806,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         ("member", "discovered"),
         [("registration_endpoint", "registration_url"), ("revocation_endpoint", "revocation_url")],
     )
-    @pytest.mark.parametrize("value", _UNUSABLE_ENDPOINTS)
+    @pytest.mark.parametrize("value", (*_STATES_NO_VALUE, *_UNUSABLE_ENDPOINTS))
     async def test_an_optional_endpoint_is_absent_and_discovery_succeeds(
         self, httpx_mock: HTTPXMock, member: str, discovered: str, value: object
     ) -> None:
@@ -1820,7 +1820,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         assert getattr(meta, discovered) is None
 
     @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
-    @pytest.mark.parametrize("value", _UNUSABLE_ENDPOINTS)
+    @pytest.mark.parametrize("value", (*_STATES_NO_VALUE, *_UNUSABLE_ENDPOINTS))
     async def test_the_same_value_in_a_required_endpoint_ends_discovery(
         self, httpx_mock: HTTPXMock, member: str, value: object
     ) -> None:
@@ -1863,12 +1863,13 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.WARNING]
 
-    async def test_a_null_endpoint_is_recorded_rather_than_warned_about(
-        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize("value", _STATES_NO_VALUE)
+    async def test_a_member_holding_no_value_is_recorded_rather_than_warned_about(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, value: object
     ) -> None:
-        """A null is how a serializer writes a field it holds no value for, so it does not shout."""
+        """A serializer writes these for a field it holds no value for, so there is no mistake to chase."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
-        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(revocation_endpoint=None))
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(revocation_endpoint=value))
 
         with caplog.at_level(logging.DEBUG, logger="apron_auth.mcp"):
             meta = await discover("https://mcp.example.com")
@@ -1876,6 +1877,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         assert meta.revocation_url is None
         dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.DEBUG]
+        assert "states no value for revocation_endpoint" in dropped[0].getMessage()
 
     async def test_an_endpoint_the_document_states_not_at_all_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture

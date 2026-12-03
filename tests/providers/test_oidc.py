@@ -59,15 +59,15 @@ CLIENT_SECRET = SecretStr("s3cret")  # pragma: allowlist secret
 CREDENTIALED_ENDPOINT = "https://user:pw@idp.example/endpoint"  # pragma: allowlist secret
 # Stands for a member the document omits, so one list covers every way it states nothing.
 OMITTED = object()
-# Each way a document can state nothing at all where an endpoint URL belongs.
-STATES_NOTHING = (
-    pytest.param(OMITTED, id="omitted"),
+# Each way a document can state a member that holds no value to fetch.
+STATES_NO_VALUE = (
     pytest.param(None, id="a JSON null"),
     pytest.param("", id="empty"),
 )
-# Every way a document can state an endpoint this library will not fetch.
+# Each way a document can state nothing at all where an endpoint URL belongs.
+STATES_NOTHING = (pytest.param(OMITTED, id="omitted"), *STATES_NO_VALUE)
+# Every way a document can state an endpoint this library refuses.
 UNUSABLE_ENDPOINTS = (
-    pytest.param("", id="empty"),
     pytest.param("   ", id="whitespace"),
     pytest.param("/relative", id="relative"),
     pytest.param("javascript:alert(1)", id="not a web scheme"),
@@ -674,7 +674,7 @@ class TestUrlValidation:
             ("userinfo_endpoint", "userinfo_url"),
         ],
     )
-    @pytest.mark.parametrize("bad", UNUSABLE_ENDPOINTS)
+    @pytest.mark.parametrize("bad", (*STATES_NO_VALUE, *UNUSABLE_ENDPOINTS))
     async def test_drops_an_optional_endpoint_the_document_states_badly(
         self, httpx_mock: HTTPXMock, field: str, attribute: str, bad: object
     ) -> None:
@@ -705,11 +705,12 @@ class TestUrlValidation:
         dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.WARNING]
 
-    async def test_a_null_optional_endpoint_is_recorded_rather_than_warned_about(
-        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize("value", STATES_NO_VALUE)
+    async def test_a_member_holding_no_value_is_recorded_rather_than_warned_about(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, value: object
     ) -> None:
-        """A null is how a serializer writes a field it holds no value for, so it does not shout."""
-        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=None))
+        """A serializer writes these for a field it holds no value for, so there is no mistake to chase."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=value))
 
         with caplog.at_level(logging.DEBUG, logger="apron_auth.providers.oidc"):
             discovered = await discover(ISSUER)
@@ -717,6 +718,7 @@ class TestUrlValidation:
         assert discovered.revocation_url is None
         dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.DEBUG]
+        assert "states no value for the revocation endpoint" in dropped[0].getMessage()
 
     async def test_an_optional_endpoint_the_document_omits_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
