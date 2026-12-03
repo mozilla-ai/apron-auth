@@ -266,12 +266,14 @@ class TestDiscover:
             await discover(ISSUER)
         assert exc_info.value.kind is FailureKind.REFUSED
 
-    @pytest.mark.parametrize("value", [None, ""])
-    async def test_refuses_a_document_without_a_signing_key_set(self, httpx_mock: HTTPXMock, value: str | None) -> None:
+    @pytest.mark.parametrize("value", STATES_NOTHING)
+    async def test_refuses_a_document_without_a_signing_key_set(self, httpx_mock: HTTPXMock, value: object) -> None:
         """OpenID Connect Discovery 1.0 section 3 makes ``jwks_uri`` REQUIRED."""
-        payload = document(jwks_uri=value)
-        if value is None:
+        payload = document()
+        if value is OMITTED:
             del payload["jwks_uri"]
+        else:
+            payload["jwks_uri"] = value
         httpx_mock.add_response(url=DOCUMENT_URL, json=payload)
 
         with pytest.raises(OidcDiscoveryError, match="names no signing key set"):
