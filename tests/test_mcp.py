@@ -1032,7 +1032,7 @@ class TestDiscover:
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: 42}))
 
-        with pytest.raises(McpDiscoveryError, match=rf"malformed URL \({member}\)") as exc_info:
+        with pytest.raises(McpDiscoveryError, match=f"states a {member} that is not a URL") as exc_info:
             await discover("https://mcp.example.com")
 
         assert exc_info.value.kind is FailureKind.REFUSED
@@ -1877,7 +1877,8 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         assert meta.revocation_url is None
         dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.DEBUG]
-        assert "states no value for revocation_endpoint" in dropped[0].getMessage()
+        spelling = "a null" if value is None else "an empty string"
+        assert f"states {spelling} for revocation_endpoint" in dropped[0].getMessage()
 
     async def test_an_endpoint_the_document_states_not_at_all_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture

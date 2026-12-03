@@ -1150,8 +1150,8 @@ def _required_endpoint(document: dict[str, Any], member: str, url_validator: Url
         The URL, once it passes.
 
     Raises:
-        McpDiscoveryError: If the member states no URL, states no string, or states one this library
-            will not use.
+        McpDiscoveryError: If the member states no URL, states a value that is not a string, or states
+            a URL this library will not use.
         OAuthError: As a caller's own hook raised it.
     """
     # The member is required, so an omitted one, a null and an empty string are the same answer.
@@ -1159,9 +1159,11 @@ def _required_endpoint(document: dict[str, Any], member: str, url_validator: Url
     if url is None or url == "":
         msg = f"authorization server metadata states no {member}"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-    # A value of another type states the member, so it is refused as the URL it is not.
+    # A value of another type states the member, so it is refused for what it is rather than as a URL
+    # this library could not parse.
     if not isinstance(url, str):
-        raise McpDiscoveryError(_malformed_url_message(member), kind=FailureKind.REFUSED)
+        msg = f"authorization server metadata states a {member} that is not a URL"
+        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
     _validate_url(url, url_validator, subject=member, caller_supplied=False)
     return url
 
@@ -1190,9 +1192,11 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
         return None
     url = document[member]
     # A null and an empty string are what a serializer writes for a field it holds no value for, so
-    # neither states a mistake an operator could correct.
+    # neither states a mistake an operator could correct. The spelling is named, because the line's one
+    # job is to answer why this endpoint is absent.
     if url is None or url == "":
-        logger.debug("MCP discovery: authorization server metadata states no value for %s", member)
+        spelling = "a null" if url is None else "an empty string"
+        logger.debug("MCP discovery: authorization server metadata states %s for %s", spelling, member)
         return None
     # A refusal's own text can name a caller's policy, so only the member is stated.
     refused = "MCP discovery: authorization server metadata states a %s this library will not use"

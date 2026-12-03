@@ -181,9 +181,11 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
         return None
     value = document[key]
     # A null and an empty string are what a serializer writes for a field it holds no value for, so
-    # neither states a mistake an operator could correct.
+    # neither states a mistake an operator could correct. The spelling is named, because the line's one
+    # job is to answer why this endpoint is absent.
     if value is None or value == "":
-        logger.debug("OpenID provider configuration states no value for the %s", field)
+        spelling = "a null" if value is None else "an empty string"
+        logger.debug("OpenID provider configuration states %s for the %s", spelling, field)
         return None
     try:
         return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)

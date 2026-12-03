@@ -718,7 +718,8 @@ class TestUrlValidation:
         assert discovered.revocation_url is None
         dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.DEBUG]
-        assert "states no value for the revocation endpoint" in dropped[0].getMessage()
+        spelling = "a null" if value is None else "an empty string"
+        assert f"states {spelling} for the revocation endpoint" in dropped[0].getMessage()
 
     async def test_an_optional_endpoint_the_document_omits_is_not_logged(
         self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
