@@ -1170,14 +1170,11 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
     """Return the URL an optional authorization server endpoint states, or ``None`` where it states none usable.
 
     RFC 8414 section 2 requires no such endpoint, so the metadata is complete without one. A value this
-    library will not fetch therefore costs that endpoint alone rather than ending discovery, whether this
+    library will not use therefore costs that endpoint alone rather than ending discovery, whether this
     library's own rules or the caller's policy refused it, and whether the value is a URL at all.
     A document stating the member at all and a document stating none are different answers, so only the
     first is logged, because the return value cannot tell them apart. A value this library refused is
     logged at WARNING, and a null at DEBUG, because a null carries no mistake for an operator to correct.
-
-    NOTE: An absent revocation endpoint leaves a token this library cannot revoke, which the revocation
-    path reports when it reaches one.
 
     Args:
         document: The decoded authorization server metadata.
@@ -1515,11 +1512,13 @@ def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryErro
     return McpDiscoveryError(f"{what} {outcome.fault.value}", kind=outcome.kind)
 
 
-def _hint_loses_its_turn(candidate: _Candidate[Any], what: str) -> bool:
-    """Return whether a candidate that cannot be used costs only its turn, logging the skip where it does.
+def _tries_remaining_candidates(candidate: _Candidate[Any], what: str) -> bool:
+    """Return whether a candidate that cannot be used leaves the remaining candidates to try.
 
-    A hint is what the well-known locations are the fallback for, so a hint this library will not fetch
-    leaves those candidates to try rather than deciding the fetch. Every other candidate decides it.
+    A hint loses only its turn, so it leaves them, and the well-known locations are what it is the
+    fallback for.
+    Every other candidate decides the fetch.
+    The skip is logged where the remaining candidates are tried.
 
     Args:
         candidate: The candidate that cannot be used.
@@ -1582,7 +1581,7 @@ async def _fetch_first_metadata(
             _validate_url(url, url_validator, subject=subject, caller_supplied=caller_supplied)
             client = _opened_client(url, transport_factory, limits, subject=subject, error_cls=McpDiscoveryError)
         except OAuthError:
-            if not _hint_loses_its_turn(candidate, what):
+            if not _tries_remaining_candidates(candidate, what):
                 raise
             continue
         async with client:
@@ -1591,7 +1590,7 @@ async def _fetch_first_metadata(
             except httpx.InvalidURL as exc:
                 # A URL the client refuses is malformed input rather than a dead candidate, so it ends the
                 # fetch, unless it is the hint, which cannot decide the fetch however it proves unusable.
-                if _hint_loses_its_turn(candidate, what):
+                if _tries_remaining_candidates(candidate, what):
                     continue
                 error_cls, error_kind = _url_fault(caller_supplied=caller_supplied)
                 raise error_cls(_malformed_url_message(subject), kind=error_kind) from exc
@@ -1620,7 +1619,7 @@ async def _fetch_first_metadata(
                 try:
                     read = reads(payload, candidate.must_declare, url_validator)
                 except OAuthError:
-                    if not _hint_loses_its_turn(candidate, what):
+                    if not _tries_remaining_candidates(candidate, what):
                         raise
                     continue
                 return _FetchedMetadata(payload, candidate.must_declare, read)
