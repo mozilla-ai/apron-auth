@@ -1150,14 +1150,18 @@ def _required_endpoint(document: dict[str, Any], member: str, url_validator: Url
         The URL, once it passes.
 
     Raises:
-        McpDiscoveryError: If the member states no URL, or states one this library will not use.
+        McpDiscoveryError: If the member states no URL, states no string, or states one this library
+            will not use.
         OAuthError: As a caller's own hook raised it.
     """
     # The member is required, so an omitted one, a null and an empty string are the same answer.
     url = document.get(member)
-    if not isinstance(url, str) or not url:
+    if url is None or url == "":
         msg = f"authorization server metadata states no {member}"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
+    # A value of another type states the member, so it is refused as the URL it is not.
+    if not isinstance(url, str):
+        raise McpDiscoveryError(_malformed_url_message(member), kind=FailureKind.REFUSED)
     _validate_url(url, url_validator, subject=member, caller_supplied=False)
     return url
 

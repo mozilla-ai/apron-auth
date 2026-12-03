@@ -1024,6 +1024,19 @@ class TestDiscover:
 
         assert exc_info.value.kind is FailureKind.REFUSED
 
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
+    async def test_a_required_endpoint_of_another_type_is_refused_as_the_url_it_is_not(
+        self, httpx_mock: HTTPXMock, member: str
+    ) -> None:
+        """A document stating a number does state the member, so the refusal names the URL it is not."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: 42}))
+
+        with pytest.raises(McpDiscoveryError, match=rf"malformed URL \({member}\)") as exc_info:
+            await discover("https://mcp.example.com")
+
+        assert exc_info.value.kind is FailureKind.REFUSED
+
     async def test_endpoint_with_an_unusable_port_is_a_discovery_error(self, httpx_mock: HTTPXMock) -> None:
         """A server-supplied endpoint with a bad port is refused at discovery, not at the first request to it."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
