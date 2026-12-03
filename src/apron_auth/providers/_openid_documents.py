@@ -190,6 +190,7 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
     try:
         return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
     except OidcDiscoveryError:
+        # NOTE: A refusal's own text must not be logged, so only the member is named.
         logger.warning("OpenID provider configuration states a %s this library will not use", field)
         return None
 

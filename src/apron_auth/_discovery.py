@@ -158,9 +158,8 @@ def strict_str_list(document: Mapping[str, object], key: str) -> list[str]:
         The strings the member states, or ``[]`` when the document states the member not at all.
 
     Raises:
-        MetadataListNotStringsError: If the member is present and is not a list of strings. A member
-            written as ``null`` is present, because a document stating one says something about it, and
-            reading that as an absence is the ambiguity this refuses.
+        MetadataListNotStringsError: If the member is present and is not a list of strings, a member
+            written as ``null`` included.
     """
     if key not in document:
         return []
