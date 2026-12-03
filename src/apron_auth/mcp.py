@@ -1519,20 +1519,19 @@ def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryErro
     return McpDiscoveryError(f"{what} {outcome.fault.value}", kind=outcome.kind)
 
 
-def _tries_remaining_candidates(candidate: _Candidate[Any], what: str) -> bool:
-    """Return whether a candidate that cannot be used leaves the remaining candidates to try.
+def _costs_only_its_turn(candidate: _Candidate[Any], what: str) -> bool:
+    """Return whether this candidate's refusal costs it only its turn.
 
-    A hint loses only its turn, so it leaves them, and the well-known locations are what it is the
-    fallback for.
-    Every other candidate decides the fetch.
-    The skip is logged where the remaining candidates are tried.
+    A hint is what the well-known locations are the fallback for, so a hint's refusal leaves them to try.
+    Every other candidate's refusal decides the fetch.
+    The skip is logged.
 
     Args:
         candidate: The candidate that cannot be used.
         what: The document being fetched, for the debug line.
 
     Returns:
-        Whether the remaining candidates should be tried.
+        Whether the refusal leaves the remaining candidates to try.
     """
     if not candidate.is_hint:
         return False
@@ -1588,7 +1587,7 @@ async def _fetch_first_metadata(
             _validate_url(url, url_validator, subject=subject, caller_supplied=caller_supplied)
             client = _opened_client(url, transport_factory, limits, subject=subject, error_cls=McpDiscoveryError)
         except OAuthError:
-            if not _tries_remaining_candidates(candidate, what):
+            if not _costs_only_its_turn(candidate, what):
                 raise
             continue
         async with client:
@@ -1597,7 +1596,7 @@ async def _fetch_first_metadata(
             except httpx.InvalidURL as exc:
                 # A URL the client refuses is malformed input rather than a dead candidate, so it ends the
                 # fetch, unless it is the hint, which cannot decide the fetch however it proves unusable.
-                if _tries_remaining_candidates(candidate, what):
+                if _costs_only_its_turn(candidate, what):
                     continue
                 error_cls, error_kind = _url_fault(caller_supplied=caller_supplied)
                 raise error_cls(_malformed_url_message(subject), kind=error_kind) from exc
@@ -1626,7 +1625,7 @@ async def _fetch_first_metadata(
                 try:
                     read = reads(payload, candidate.must_declare, url_validator)
                 except OAuthError:
-                    if not _tries_remaining_candidates(candidate, what):
+                    if not _costs_only_its_turn(candidate, what):
                         raise
                     continue
                 return _FetchedMetadata(payload, candidate.must_declare, read)
