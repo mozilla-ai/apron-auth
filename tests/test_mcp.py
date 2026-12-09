@@ -845,6 +845,7 @@ class TestDiscover:
     @pytest.mark.parametrize(
         "declared",
         [
+            pytest.param(["https://auth.example.com"], id="a server this library would accept"),
             pytest.param(["http://auth.example.com"], id="a server stating no https"),
             pytest.param(["https://auth.example.com/#f"], id="a server carrying a fragment"),
             pytest.param([], id="no server at all"),
@@ -863,7 +864,7 @@ class TestDiscover:
         with pytest.raises(McpDiscoveryError, match="names another resource"):
             await discover("https://mcp.example.com", url_validator=seen.append)
 
-        assert not any(url.endswith("auth.example.com") for url in seen)
+        assert not any(url in declared for url in seen)
 
     @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
     async def test_discovered_endpoint_with_userinfo_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:
@@ -1710,7 +1711,7 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
         httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
 
         def validator(url: str) -> None:
-            if url.startswith("https://blocked.example.com"):
+            if url == "https://blocked.example.com":
                 raise ValueError(_VALIDATOR_MESSAGE)
 
         meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
@@ -1727,7 +1728,7 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
         httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
 
         def validator(url: str) -> None:
-            if url.startswith("https://blocked.example.com"):
+            if url == "https://blocked.example.com":
                 raise IdentityNotSupportedError("my own policy refused this host")
 
         meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
@@ -1841,7 +1842,7 @@ class TestAnUnusableOptionalEndpointDropsOnlyItself:
         )
 
         def validator(url: str) -> None:
-            if url.startswith("https://blocked.example.com"):
+            if url == "https://blocked.example.com/register":
                 raise ValueError(_VALIDATOR_MESSAGE)
 
         meta = await discover("https://mcp.example.com", url_validator=validator)
