@@ -2034,6 +2034,9 @@ class TestExchangeCodeNonceRevocation:
 
         assert len(httpx_mock.get_requests()) == 1
         assert "stay valid" in caplog.text
+        # A configuration carries no revocation endpoint where the provider published none, and where it
+        # published one this library will not fetch, so the warning states the condition and not a cause.
+        assert "the provider configuration carries no revocation endpoint" in caplog.text
 
     @pytest.mark.parametrize(
         "failure_type", [ConfigurationError, RevocationError, RuntimeError], ids=["library", "revocation", "unexpected"]
@@ -2880,6 +2883,33 @@ class TestARefreshResponseIdToken:
 
 
 class TestRevokeToken:
+    async def test_a_config_carrying_no_revocation_endpoint_states_the_condition(self, httpx_mock: HTTPXMock) -> None:
+        """A provider advertising none is no fault of the caller's, so the refusal states no cause."""
+        client = OAuthClient(config=_make_config(revocation_url=None))
+
+        with pytest.raises(ConfigurationError, match="carries no revocation endpoint") as caught:
+            await client.revoke_token(token=SecretToken("access-token"))
+
+        assert "not configured" not in str(caught.value)
+        assert httpx_mock.get_requests() == []
+
+    async def test_a_callers_own_handler_is_never_reached_without_a_revocation_endpoint(self) -> None:
+        """The handler is the caller's, so this library refuses before handing it a token to send."""
+        reached = False
+
+        class Handler:
+            async def revoke(self, token: SecretToken, config: ProviderConfig) -> bool:
+                nonlocal reached
+                reached = True
+                return True
+
+        client = OAuthClient(config=_make_config(revocation_url=None), revocation_handler=Handler())
+
+        with pytest.raises(ConfigurationError, match="carries no revocation endpoint"):
+            await client.revoke_token(token=SecretToken("access-token"))
+
+        assert not reached
+
     async def test_a_token_supplied_as_plain_text_is_refused(self, httpx_mock: HTTPXMock) -> None:
         """A plain string is a frame local for the whole call, so it is refused before any request."""
         client = OAuthClient(config=_make_config(revocation_url="https://provider.example.com/revoke"))
@@ -2922,12 +2952,6 @@ class TestRevokeToken:
 
         assert exc_info.value.retryable is False
         assert httpx_mock.get_requests() == []
-
-    async def test_revocation_no_url_raises(self):
-        config = _make_config(revocation_url=None)
-        client = OAuthClient(config=config)
-        with pytest.raises(ConfigurationError, match="revocation_url"):
-            await client.revoke_token(token=SecretToken("access-token"))
 
     async def test_revocation_with_default_handler(self, httpx_mock):
         httpx_mock.add_response(url="https://provider.example.com/revoke", status_code=200)

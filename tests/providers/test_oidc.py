@@ -55,6 +55,27 @@ USERINFO_URL = f"{ISSUER}/protocol/openid-connect/userinfo"
 JWKS_URL = f"{ISSUER}/protocol/openid-connect/certs"
 CLIENT_ID = "otari"
 CLIENT_SECRET = SecretStr("s3cret")  # pragma: allowlist secret
+# An endpoint whose authority carries a credential, which a request would present as one.
+CREDENTIALED_ENDPOINT = "https://user:pw@idp.example/endpoint"  # pragma: allowlist secret
+# Stands for a member the document omits, so one list covers every way it states nothing.
+OMITTED = object()
+# Each way a document can state a member that holds no value to fetch.
+STATES_NO_VALUE = (
+    pytest.param(None, id="a JSON null"),
+    pytest.param("", id="empty"),
+)
+# Each way a document can state nothing at all where an endpoint URL belongs.
+STATES_NOTHING = (pytest.param(OMITTED, id="omitted"), *STATES_NO_VALUE)
+# Every way a document can state an endpoint this library refuses.
+UNUSABLE_ENDPOINTS = (
+    pytest.param("   ", id="whitespace"),
+    pytest.param("/relative", id="relative"),
+    pytest.param("javascript:alert(1)", id="not a web scheme"),
+    pytest.param("http://idp.example/endpoint", id="plain http"),
+    pytest.param(f"{ISSUER}/x#frag", id="a fragment"),
+    pytest.param(CREDENTIALED_ENDPOINT, id="userinfo"),
+    pytest.param(42, id="a number"),
+)
 # Codes that differ from ``insufficient_scope`` by a prefix, a suffix, padding or letter case.
 NEAR_MISS_SCOPE_CODES = ("x_insufficient_scope", "insufficient_scope_v2", " insufficient_scope", "Insufficient_Scope")
 
@@ -245,25 +266,41 @@ class TestDiscover:
             await discover(ISSUER)
         assert exc_info.value.kind is FailureKind.REFUSED
 
-    @pytest.mark.parametrize("value", [None, ""])
-    async def test_refuses_a_document_without_a_signing_key_set(self, httpx_mock: HTTPXMock, value: str | None) -> None:
+    @pytest.mark.parametrize("value", STATES_NOTHING)
+    async def test_refuses_a_document_without_a_signing_key_set(self, httpx_mock: HTTPXMock, value: object) -> None:
         """OpenID Connect Discovery 1.0 section 3 makes ``jwks_uri`` REQUIRED."""
-        payload = document(jwks_uri=value)
-        if value is None:
+        payload = document()
+        if value is OMITTED:
             del payload["jwks_uri"]
+        else:
+            payload["jwks_uri"] = value
         httpx_mock.add_response(url=DOCUMENT_URL, json=payload)
 
         with pytest.raises(OidcDiscoveryError, match="names no signing key set"):
             await discover(ISSUER)
 
-    async def test_refuses_a_document_missing_an_endpoint(self, httpx_mock: HTTPXMock):
-        """A document without the token endpoint cannot drive the code flow."""
+    @pytest.mark.parametrize(
+        ("field", "label"),
+        [
+            ("authorization_endpoint", "authorization endpoint"),
+            ("token_endpoint", "token endpoint"),
+        ],
+    )
+    @pytest.mark.parametrize("value", STATES_NOTHING)
+    async def test_refuses_a_required_endpoint_that_states_nothing(
+        self, httpx_mock: HTTPXMock, field: str, label: str, value: object
+    ) -> None:
+        """The three ways of stating nothing are one answer, and the refusal names the member."""
         payload = document()
-        del payload["token_endpoint"]
+        if value is OMITTED:
+            del payload[field]
+        else:
+            payload[field] = value
         httpx_mock.add_response(url=DOCUMENT_URL, json=payload)
 
-        with pytest.raises(OidcDiscoveryError, match="missing an endpoint"):
+        with pytest.raises(OidcDiscoveryError, match=f"names no {label}") as exc_info:
             await discover(ISSUER)
+        assert exc_info.value.kind is FailureKind.REFUSED
 
     async def test_reports_a_non_200_document(self, httpx_mock: HTTPXMock):
         """A non-200 response is a discovery failure, reported with its status."""
@@ -449,9 +486,6 @@ class TestHttpsRequirement:
         [
             ("authorization_endpoint", "authorization endpoint"),
             ("token_endpoint", "token endpoint"),
-            ("userinfo_endpoint", "userinfo endpoint"),
-            ("revocation_endpoint", "revocation endpoint"),
-            ("registration_endpoint", "registration endpoint"),
             ("jwks_uri", "signing key set"),
         ],
     )
@@ -480,6 +514,8 @@ class TestHttpsRequirement:
             discovered = await discover(issuer, allow_insecure_http=True)
 
         assert discovered.token_url == f"{issuer}/token"
+        # The opt-in accepts an optional endpoint rather than dropping it, so the caller still gets one.
+        assert discovered.userinfo_url == f"{issuer}/userinfo"
         assert "token endpoint is plain http" in caplog.text
         assert "issuer is plain http" in caplog.text
 
@@ -630,32 +666,80 @@ class TestUrlValidation:
         with pytest.raises(OidcDiscoveryError, match="endpoint"):
             await discover(ISSUER)
 
-    @pytest.mark.parametrize("field", ["userinfo_endpoint", "revocation_endpoint", "registration_endpoint"])
-    @pytest.mark.parametrize("bad", ["/relative", "javascript:alert(1)", f"{ISSUER}/x#frag"])
-    async def test_refuses_a_bad_optional_endpoint_when_present(self, httpx_mock: HTTPXMock, field: str, bad: str):
-        """An optional endpoint is validated whenever the document names one."""
-        httpx_mock.add_response(url=DOCUMENT_URL, json=document(**{field: bad}))
-
-        with pytest.raises(OidcDiscoveryError, match="endpoint"):
-            await discover(ISSUER)
-
     @pytest.mark.parametrize(
         ("field", "attribute"),
         [
-            ("userinfo_endpoint", "userinfo_url"),
-            ("revocation_endpoint", "revocation_url"),
             ("registration_endpoint", "registration_url"),
+            ("revocation_endpoint", "revocation_url"),
+            ("userinfo_endpoint", "userinfo_url"),
         ],
     )
-    async def test_treats_an_empty_optional_endpoint_as_absent(
-        self, httpx_mock: HTTPXMock, field: str, attribute: str
+    @pytest.mark.parametrize("bad", (*STATES_NO_VALUE, *UNUSABLE_ENDPOINTS))
+    async def test_drops_an_optional_endpoint_the_document_states_badly(
+        self, httpx_mock: HTTPXMock, field: str, attribute: str, bad: object
     ) -> None:
-        """An empty string names no endpoint, so discovery carries on without it."""
-        httpx_mock.add_response(url=DOCUMENT_URL, json=document(**{field: ""}))
+        """Discovery 1.0 requires no such endpoint, so a value this library will not fetch costs it alone."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(**{field: bad}))
 
         discovered = await discover(ISSUER)
 
         assert getattr(discovered, attribute) is None
+
+    async def test_the_same_value_in_a_required_endpoint_ends_discovery(self, httpx_mock: HTTPXMock) -> None:
+        """The drop belongs to the member being optional, not to the value being tolerated."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(token_endpoint="http://idp.example/endpoint"))
+
+        with pytest.raises(OidcDiscoveryError, match="token endpoint must use https"):
+            await discover(ISSUER)
+
+    @pytest.mark.parametrize("bad", UNUSABLE_ENDPOINTS)
+    async def test_every_way_of_stating_an_endpoint_badly_is_logged(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, bad: object
+    ) -> None:
+        """None alone cannot tell a document that states no endpoint from one that states an unusable one."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=bad))
+
+        with caplog.at_level(logging.WARNING, logger="apron_auth.providers.oidc"):
+            await discover(ISSUER)
+
+        dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.WARNING]
+
+    @pytest.mark.parametrize("value", STATES_NO_VALUE)
+    async def test_a_member_holding_no_value_is_recorded_rather_than_warned_about(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, value: object
+    ) -> None:
+        """A serializer writes these for a field it holds no value for, so there is no mistake to chase."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=value))
+
+        with caplog.at_level(logging.DEBUG, logger="apron_auth.providers.oidc"):
+            discovered = await discover(ISSUER)
+
+        assert discovered.revocation_url is None
+        dropped = [record for record in caplog.records if "revocation endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.DEBUG]
+        spelling = "a null" if value is None else "an empty string"
+        assert f"states {spelling} for the revocation endpoint" in dropped[0].getMessage()
+
+    async def test_an_optional_endpoint_the_document_omits_is_not_logged(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A document omitting the member states no fault, so logging it would bury the drops."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document())
+
+        with caplog.at_level(logging.DEBUG, logger="apron_auth.providers.oidc"):
+            discovered = await discover(ISSUER)
+
+        assert discovered.revocation_url is None
+        assert not any("revocation endpoint" in record.getMessage() for record in caplog.records)
+
+    async def test_a_usable_optional_endpoint_still_reaches_the_caller(self, httpx_mock: HTTPXMock) -> None:
+        """The rule drops what this library will not fetch, so it must not drop what it will."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(revocation_endpoint=f"{ISSUER}/revoke"))
+
+        discovered = await discover(ISSUER)
+
+        assert discovered.revocation_url == f"{ISSUER}/revoke"
 
     async def test_names_the_offending_field(self, httpx_mock: HTTPXMock):
         """The error says which member was wrong, so an operator can find it."""

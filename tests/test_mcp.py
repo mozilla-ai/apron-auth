@@ -58,6 +58,31 @@ from apron_auth.models import (
 _REGISTER_URL = "https://auth.example.com/register"
 _REDIRECT_URI = "https://app.example.com/callback"
 _LEAKED_SECRET = "top-secret-value"  # pragma: allowlist secret
+# An authorization server declared with a credential in its authority, which no URL discovery reads may carry.
+_DECLARED_USERINFO_SERVER = "https://operator:sesame@auth.example.com"  # pragma: allowlist secret
+# An endpoint declared with a credential in its authority, which no URL discovery reads may carry.
+_DECLARED_USERINFO_ENDPOINT = "https://operator:sesame@auth.example.com/endpoint"  # pragma: allowlist secret
+
+# Stands for a member the document omits, so one list covers every way it states nothing.
+_OMITTED = object()
+# Each way a document can state a member that holds no value to fetch.
+_STATES_NO_VALUE = (
+    pytest.param(None, id="a JSON null"),
+    pytest.param("", id="an empty string"),
+)
+# Each way a document can state nothing at all where an endpoint URL belongs.
+_STATES_NOTHING = (pytest.param(_OMITTED, id="omitted"), *_STATES_NO_VALUE)
+
+# Each value an authorization server document can state where an endpoint URL belongs that no request can use.
+_UNUSABLE_ENDPOINTS = (
+    pytest.param("   ", id="whitespace"),
+    pytest.param(42, id="no string at all"),
+    pytest.param("http://auth.example.com/endpoint", id="no https"),
+    pytest.param("https://127.0.0.1/endpoint", id="a host that is not public"),
+    pytest.param("https://auth.example.com/endpoint#fragment", id="a fragment"),
+    pytest.param(_DECLARED_USERINFO_ENDPOINT, id="userinfo"),
+    pytest.param("https://[::1", id="malformed"),
+)
 
 _PRM_ROOT = "https://mcp.example.com/.well-known/oauth-protected-resource"
 _PRM_PATH = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
@@ -818,9 +843,30 @@ class TestDiscover:
         assert exc_info.value.kind is FailureKind.REFUSED
 
     @pytest.mark.parametrize(
-        "member",
-        ["authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint"],
+        "declared",
+        [
+            pytest.param(["https://auth.example.com"], id="a server this library would accept"),
+            pytest.param(["http://auth.example.com"], id="a server stating no https"),
+            pytest.param(["https://auth.example.com/#f"], id="a server carrying a fragment"),
+            pytest.param([], id="no server at all"),
+        ],
     )
+    async def test_a_document_naming_another_resource_is_refused_before_its_server_is_read(
+        self, httpx_mock: HTTPXMock, declared: list[str]
+    ) -> None:
+        """The entitlement rule is the impersonation defense, so nothing the document says of a server precedes it."""
+        seen: list[str] = []
+        httpx_mock.add_response(
+            url=_PRM_ROOT,
+            json=_prm_payload(resource="https://victim.example.com", authorization_servers=declared),
+        )
+
+        with pytest.raises(McpDiscoveryError, match="names another resource"):
+            await discover("https://mcp.example.com", url_validator=seen.append)
+
+        assert not any(url in declared for url in seen)
+
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
     async def test_discovered_endpoint_with_userinfo_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:
         """The refusal names the member the document states, which is the name an operator reads there."""
         endpoint = "https://user:pw@auth.example.com/endpoint"  # pragma: allowlist secret
@@ -832,10 +878,7 @@ class TestDiscover:
 
         assert exc_info.value.kind is FailureKind.REFUSED
 
-    @pytest.mark.parametrize(
-        "member",
-        ["authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint"],
-    )
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
     async def test_discovered_endpoint_with_a_fragment_is_refused(self, httpx_mock: HTTPXMock, member: str) -> None:
         """A fragment in a document is the server's fault, so the refusal names the member it states."""
         endpoint = "https://auth.example.com/endpoint#fragment"
@@ -963,13 +1006,37 @@ class TestDiscover:
         # The document is refused where it is read, so the authorization server is never fetched.
         assert [str(request.url) for request in httpx_mock.get_requests()] == [_PRM_ROOT]
 
-    async def test_missing_token_endpoint_raises(self, httpx_mock: HTTPXMock) -> None:
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
+    @pytest.mark.parametrize("value", _STATES_NOTHING)
+    async def test_a_required_endpoint_stating_nothing_is_refused_by_name(
+        self, httpx_mock: HTTPXMock, member: str, value: object
+    ) -> None:
+        """The three ways of stating nothing are one answer, and the refusal names the member."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         payload = _asm_payload()
-        del payload["token_endpoint"]
+        if value is _OMITTED:
+            del payload[member]
+        else:
+            payload[member] = value
         httpx_mock.add_response(url=_ASM_ROOT, json=payload)
-        with pytest.raises(McpDiscoveryError, match="missing an endpoint"):
+
+        with pytest.raises(McpDiscoveryError, match=f"states no {member}") as exc_info:
             await discover("https://mcp.example.com")
+
+        assert exc_info.value.kind is FailureKind.REFUSED
+
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
+    async def test_a_required_endpoint_of_another_type_is_refused_as_the_url_it_is_not(
+        self, httpx_mock: HTTPXMock, member: str
+    ) -> None:
+        """A document stating a number does state the member, so the refusal names the URL it is not."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: 42}))
+
+        with pytest.raises(McpDiscoveryError, match=f"states a {member} that is not a URL") as exc_info:
+            await discover("https://mcp.example.com")
+
+        assert exc_info.value.kind is FailureKind.REFUSED
 
     async def test_endpoint_with_an_unusable_port_is_a_discovery_error(self, httpx_mock: HTTPXMock) -> None:
         """A server-supplied endpoint with a bad port is refused at discovery, not at the first request to it."""
@@ -1469,7 +1536,7 @@ class TestAServerThatPublishesNoProtectedResourceMetadata:
         del payload["token_endpoint"]
         httpx_mock.add_response(url=_PRM_ROOT, status_code=404)
         httpx_mock.add_response(url=_ORIGIN_ASM, json=payload)
-        with pytest.raises(McpDiscoveryError, match="is missing an endpoint"):
+        with pytest.raises(McpDiscoveryError, match="states no token_endpoint"):
             await discover(_ORIGIN)
 
     async def test_no_resource_indicator_is_invented(self, httpx_mock: HTTPXMock) -> None:
@@ -1528,6 +1595,16 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
             pytest.param(_prm_payload(authorization_servers=["https://auth.example.com/#f"]), id="a fragment"),
             pytest.param(_prm_payload(resource="https://victim.example.com"), id="another resource"),
             pytest.param(_prm_payload(resource=42), id="a resource that is no string"),
+            pytest.param(
+                _prm_payload(authorization_servers=["http://auth.example.com"]), id="a server stating no https"
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=[_DECLARED_USERINFO_SERVER]), id="a server carrying userinfo"
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://127.0.0.1"]), id="a server on a host that is not public"
+            ),
+            pytest.param(_prm_payload(authorization_servers=["https://[::1"]), id="a malformed server"),
         ],
     )
     async def test_a_hint_serving_an_unusable_document_leaves_the_well_known_locations_to_try(
@@ -1554,6 +1631,26 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
                 id="a query",
             ),
             pytest.param(_prm_payload(resource="https://victim.example.com"), "names another resource", id="resource"),
+            pytest.param(
+                _prm_payload(authorization_servers=["http://auth.example.com"]),
+                r"requires HTTPS URLs \(authorization server\)",
+                id="a server stating no https",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=[_DECLARED_USERINFO_SERVER]),
+                r"carries userinfo \(authorization server\)",
+                id="a server carrying userinfo",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://127.0.0.1"]),
+                r"blocked a non-public host \(authorization server\)",
+                id="a server on a host that is not public",
+            ),
+            pytest.param(
+                _prm_payload(authorization_servers=["https://[::1"]),
+                r"malformed URL \(authorization server\)",
+                id="a malformed server",
+            ),
         ],
     )
     async def test_a_well_known_location_serving_the_same_document_ends_discovery(
@@ -1604,6 +1701,57 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
         assert refused == ["https://mcp.example.com/prm"]
         assert meta.token_url == "https://auth.example.com/token"
 
+    async def test_a_hint_declaring_a_server_the_callers_policy_refuses_loses_its_turn(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """A document declaring a server the caller will not reach states no service the caller can use."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload(authorization_servers=["https://blocked.example.com"]))
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+
+        def validator(url: str) -> None:
+            if url == "https://blocked.example.com":
+                raise ValueError(_VALIDATOR_MESSAGE)
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
+        assert meta.token_url == "https://auth.example.com/token"
+
+    async def test_a_hint_declaring_a_server_the_policy_refuses_in_its_own_class_loses_its_turn(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """A hook stating its refusal in one of this library's classes refuses the same URL, so it costs the same."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload(authorization_servers=["https://blocked.example.com"]))
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+
+        def validator(url: str) -> None:
+            if url == "https://blocked.example.com":
+                raise IdentityNotSupportedError("my own policy refused this host")
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
+        assert meta.token_url == "https://auth.example.com/token"
+
+    async def test_the_callers_policy_is_asked_about_each_url_once(self, httpx_mock: HTTPXMock) -> None:
+        """A policy spending a budget per URL would otherwise refuse a server its own hint had cleared."""
+        hint = "https://mcp.example.com/custom-prm"
+        httpx_mock.add_response(url=hint, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+        seen: list[str] = []
+
+        def validator(url: str) -> None:
+            if url in seen:
+                raise ValueError(_VALIDATOR_MESSAGE)
+            seen.append(url)
+
+        meta = await discover("https://mcp.example.com", resource_metadata_url=hint, url_validator=validator)
+
+        assert meta.token_url == "https://auth.example.com/token"
+        assert sorted(seen) == sorted(set(seen))
+
     async def test_a_hint_the_callers_transport_refuses_loses_its_turn(self) -> None:
         """A DNS-pinning transport is the real defense, so a server naming an internal host must not end it."""
 
@@ -1651,19 +1799,116 @@ class TestARelayedHintBelongsToTheServerThatChoseIt:
 
         assert exc_info.value.kind is FailureKind.CONFIGURATION
 
-    async def test_discovery_holds_a_declared_registration_endpoint_to_the_document_rules(
-        self, httpx_mock: HTTPXMock
-    ) -> None:
-        """That check is why a registration URL reaching the caller has already been validated once."""
-        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
-        httpx_mock.add_response(
-            url=_ASM_ROOT, json=_asm_payload(registration_endpoint="http://auth.example.com/register")
-        )
 
-        with pytest.raises(McpDiscoveryError, match=r"\(registration_endpoint\)") as exc_info:
+class TestAnUnusableOptionalEndpointDropsOnlyItself:
+    """Test that an optional endpoint costs only itself, and that a required one costs the whole fetch."""
+
+    @pytest.mark.parametrize(
+        ("member", "discovered"),
+        [("registration_endpoint", "registration_url"), ("revocation_endpoint", "revocation_url")],
+    )
+    @pytest.mark.parametrize("value", (*_STATES_NO_VALUE, *_UNUSABLE_ENDPOINTS))
+    async def test_an_optional_endpoint_is_absent_and_discovery_succeeds(
+        self, httpx_mock: HTTPXMock, member: str, discovered: str, value: object
+    ) -> None:
+        """RFC 8414 section 2 requires neither, so the metadata is complete without the one it states badly."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: value}))
+
+        meta = await discover("https://mcp.example.com")
+
+        assert meta.token_url == "https://auth.example.com/token"
+        assert getattr(meta, discovered) is None
+
+    @pytest.mark.parametrize("member", ["authorization_endpoint", "token_endpoint"])
+    @pytest.mark.parametrize("value", (*_STATES_NO_VALUE, *_UNUSABLE_ENDPOINTS))
+    async def test_the_same_value_in_a_required_endpoint_ends_discovery(
+        self, httpx_mock: HTTPXMock, member: str, value: object
+    ) -> None:
+        """RFC 8414 section 2 requires both, so there is no flow to hand back without them."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(**{member: value}))
+
+        with pytest.raises(McpDiscoveryError) as exc_info:
             await discover("https://mcp.example.com")
 
         assert exc_info.value.kind is FailureKind.REFUSED
+
+    async def test_an_optional_endpoint_the_callers_own_policy_refuses_is_absent(self, httpx_mock: HTTPXMock) -> None:
+        """A policy refusing a URL states that it will not be fetched, which an absent endpoint states too."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(
+            url=_ASM_ROOT, json=_asm_payload(registration_endpoint="https://blocked.example.com/register")
+        )
+
+        def validator(url: str) -> None:
+            if url == "https://blocked.example.com/register":
+                raise ValueError(_VALIDATOR_MESSAGE)
+
+        meta = await discover("https://mcp.example.com", url_validator=validator)
+
+        assert meta.registration_url is None
+        assert meta.token_url == "https://auth.example.com/token"
+
+    @pytest.mark.parametrize("value", _UNUSABLE_ENDPOINTS)
+    async def test_every_way_of_stating_an_endpoint_badly_is_logged(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, value: object
+    ) -> None:
+        """One rule drops them all, so a reader of the log cannot be left to guess which way it was stated."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(revocation_endpoint=value))
+
+        with caplog.at_level(logging.WARNING, logger="apron_auth.mcp"):
+            await discover("https://mcp.example.com")
+
+        dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.WARNING]
+
+    @pytest.mark.parametrize("value", _STATES_NO_VALUE)
+    async def test_a_member_holding_no_value_is_recorded_rather_than_warned_about(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture, value: object
+    ) -> None:
+        """A serializer writes these for a field it holds no value for, so there is no mistake to chase."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload(revocation_endpoint=value))
+
+        with caplog.at_level(logging.DEBUG, logger="apron_auth.mcp"):
+            meta = await discover("https://mcp.example.com")
+
+        assert meta.revocation_url is None
+        dropped = [record for record in caplog.records if "revocation_endpoint" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.DEBUG]
+        spelling = "a null" if value is None else "an empty string"
+        assert f"states {spelling} for revocation_endpoint" in dropped[0].getMessage()
+
+    async def test_an_endpoint_the_document_states_not_at_all_is_not_logged(
+        self, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A document stating the member not at all states no fault, so logging it would bury the drops."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, json=_asm_payload())
+
+        with caplog.at_level(logging.DEBUG, logger="apron_auth.mcp"):
+            meta = await discover("https://mcp.example.com")
+
+        assert meta.revocation_url is None
+        assert not any("revocation_endpoint" in record.getMessage() for record in caplog.records)
+
+    async def test_a_usable_optional_endpoint_still_reaches_the_caller(self, httpx_mock: HTTPXMock) -> None:
+        """The rule drops what cannot be fetched, so it must not drop what can."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(
+            url=_ASM_ROOT,
+            json=_asm_payload(
+                registration_endpoint="https://auth.example.com/register",
+                revocation_endpoint="https://auth.example.com/revoke",
+            ),
+        )
+
+        meta = await discover("https://mcp.example.com")
+
+        assert meta.registration_url == "https://auth.example.com/register"
+        assert meta.revocation_url == "https://auth.example.com/revoke"
 
 
 class TestACallerHookThatFailsIsReportedAsThisPhasesError:

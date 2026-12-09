@@ -129,28 +129,70 @@ def require_openid_issuer(document: dict[str, Any], expected: str) -> None:
         raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
 
-def optional_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
-    """Validate an optional endpoint when the document names one.
+def required_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str:
+    """Return the URL a required member of a fetched document names.
 
-    The endpoint is a member of a fetched document.
-    An unacceptable one is a refusal of what the provider published, not a fault in the caller's configuration.
+    The member is required, so a document naming nothing usable there is incomplete and is refused.
+    An unacceptable URL is a refusal of what the provider published, not a fault in the
+    caller's configuration.
 
     Args:
         document: The configuration document.
         key: The document member to read.
-        field: What the endpoint is, for errors.
-        allow_insecure_http: Let an ``http`` endpoint through, logging a WARNING.
+        field: What the URL is, for the error and the warning.
+        allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
 
     Returns:
-        The endpoint, or ``None`` when the document omits it or gives an empty string.
+        The URL, once it passes.
 
     Raises:
-        OidcDiscoveryError: If the member is present and not empty, but not an acceptable URL.
+        OidcDiscoveryError: If the document names nothing at ``key``, or names an unacceptable URL.
     """
+    # The member is required, so an omitted one, a null and an empty string are the same answer.
     value = document.get(key)
     if value is None or value == "":
-        return None
+        msg = f"OpenID provider configuration names no {field}"
+        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
     return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
+
+
+def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
+    """Return the URL an optional member of a fetched document names, or ``None`` where it names none usable.
+
+    The member is optional, so the document is complete without it. A value this library will not use
+    therefore costs that one member rather than the whole document, whether this library refused the URL
+    or the value is no URL at all.
+    A document stating the member at all and a document omitting it are different answers, so only the
+    first is logged, because the return value cannot tell them apart. A value this library refused is
+    logged at WARNING. A member holding no value is logged at DEBUG, because it carries no mistake for
+    an operator to correct.
+
+    Args:
+        document: The configuration document.
+        key: The document member to read.
+        field: What the URL is, for the warning.
+        allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
+
+    Returns:
+        The URL, or ``None`` where the document omits the member or names none this library will use.
+    """
+    # A member the document states holds a value, so only an omitted member is silent.
+    if key not in document:
+        return None
+    value = document[key]
+    # A null and an empty string are what a serializer writes for a field it holds no value for, so
+    # neither states a mistake an operator could correct. The spelling is named, because the line's one
+    # job is to answer why this endpoint is absent.
+    if value is None or value == "":
+        spelling = "a null" if value is None else "an empty string"
+        logger.debug("OpenID provider configuration states %s for the %s", spelling, field)
+        return None
+    try:
+        return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
+    except OidcDiscoveryError:
+        # NOTE: A refusal's own text must not be logged, so only the member is named.
+        logger.warning("OpenID provider configuration states a %s this library will not use", field)
+        return None
 
 
 async def fetch_document(url: str, transport_factory: TransportFactory | None, limits: RequestLimits) -> dict[str, Any]:

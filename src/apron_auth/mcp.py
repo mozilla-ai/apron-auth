@@ -162,16 +162,22 @@ class _DeclaredService(NamedTuple):
     resource: str
 
 
-class _FetchedMetadata(NamedTuple, Generic[_Declares]):
-    """A metadata document and what the URL that served it holds it to.
+# What a metadata fetch reads out of the document it finds: the service it describes, or nothing.
+_Reads = TypeVar("_Reads", _DeclaredService, None)
+
+
+class _FetchedMetadata(NamedTuple, Generic[_Declares, _Reads]):
+    """A metadata document, what the URL that served it holds it to, and what the fetch read from it.
 
     Attributes:
         document: The decoded document.
         must_declare: What the candidate that served the document holds it to.
+        read: What the fetch read out of the document.
     """
 
     document: dict[str, Any]
     must_declare: _Declares
+    read: _Reads
 
 
 @unique
@@ -244,13 +250,14 @@ async def discover(
             challenge, tried before the well-known locations. Its value is the
             server's, so one that cannot be used loses its turn and the
             well-known locations are still tried. A document that states no
-            usable service is one way it cannot be used. Passing one names a
-            protected-resource document, so the server's origin is not read as
-            its own authorization server.
+            usable service is one way it cannot be used, and a document
+            declaring an authorization server this library will not fetch
+            states none. Passing one names a protected-resource document, so
+            the server's origin is not read as its own authorization server.
         url_validator: Optional policy invoked on each URL before it is
-            requested; raising rejects that URL. Rejecting any URL but the
-            ``resource_metadata_url`` hint fails discovery, and rejecting the
-            hint costs it its turn.
+            requested; raising rejects that URL. Rejecting a URL fails
+            discovery, except the ``resource_metadata_url`` hint, which loses
+            its turn, and an optional endpoint, which is left absent.
         transport_factory: Optional factory returning an httpx transport for a
             URL, letting the caller control the outbound connection (e.g. pin
             DNS to validated public IPs to prevent SSRF via rebinding).
@@ -266,9 +273,9 @@ async def discover(
             read as the authorization server, that origin and the metadata URLs
             derived from it. ``server_url`` is rejected where it names no resource
             identifier a token's audience could name.
-        McpDiscoveryError: If a URL a fetched document declares is rejected, no
-            metadata document can be fetched, a required field is absent, the
-            protected-resource metadata declares a resource identifier that is no
+        McpDiscoveryError: If a URL a fetched document declares for a required value is
+            rejected, no metadata document can be fetched, a required field is absent,
+            the protected-resource metadata declares a resource identifier that is no
             absolute URI without a fragment, the protected-resource metadata declares
             an identifier naming a service other than the one that served it, or the
             authorization server metadata does not declare the server it was fetched
@@ -279,8 +286,7 @@ async def discover(
             A ``transport_factory`` that fails is reported here too, as a fault
             that is never retried.
         OAuthError: As raised by ``url_validator`` or ``transport_factory``, unchanged.
-            NOTE: None of these refusals ends discovery for the ``resource_metadata_url``
-            hint, which loses its turn however it proves unusable. A hint that lost
+            NOTE: A hint loses its turn however it proves unusable, and one that lost
             its turn still names a document, so the origin is not read as the
             authorization server either way.
     """
@@ -294,7 +300,7 @@ async def discover(
         transport_factory,
         limits,
         prm_document,
-        hint_accepts=_declares_a_usable_service,
+        reads=_declared_service,
     )
     # No protected-resource metadata means the server's own origin was read as its authorization server,
     # which declares no resource identifier and leaves none to invent.
@@ -307,10 +313,8 @@ async def discover(
         _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=True)
     else:
         resource_meta = fetched.document
-        declared = _declared_service(resource_meta, fetched.must_declare)
-        auth_server = declared.authorization_server
-        resource = declared.resource
-        _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=False)
+        auth_server = fetched.read.authorization_server
+        resource = fetched.read.resource
 
     asm_document = "authorization server metadata"
     fetched_server_meta = await _fetch_first_metadata(
@@ -319,6 +323,7 @@ async def discover(
         transport_factory,
         limits,
         asm_document,
+        reads=_reads_nothing,
     )
     if isinstance(fetched_server_meta, _MetadataOutcome):
         raise _no_document_error(asm_document, fetched_server_meta)
@@ -337,25 +342,10 @@ async def discover(
                 assert_never(exc.reason)
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
-    authorize_url = server_meta.get("authorization_endpoint")
-    token_url = server_meta.get("token_endpoint")
-    if not isinstance(authorize_url, str) or not isinstance(token_url, str):
-        msg = "authorization server metadata is missing an endpoint"
-        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-
-    registration = server_meta.get("registration_endpoint")
-    revocation = server_meta.get("revocation_endpoint")
-    registration_url = registration if isinstance(registration, str) else None
-    revocation_url = revocation if isinstance(revocation, str) else None
-    declared = (
-        ("authorization_endpoint", authorize_url),
-        ("token_endpoint", token_url),
-        ("registration_endpoint", registration_url),
-        ("revocation_endpoint", revocation_url),
-    )
-    for subject, url in declared:
-        if url is not None:
-            _validate_url(url, url_validator, subject=subject, caller_supplied=False)
+    authorize_url = _required_endpoint(server_meta, "authorization_endpoint", url_validator)
+    token_url = _required_endpoint(server_meta, "token_endpoint", url_validator)
+    registration_url = _optional_endpoint(server_meta, "registration_endpoint", url_validator)
+    revocation_url = _optional_endpoint(server_meta, "revocation_endpoint", url_validator)
 
     try:
         code_challenge_methods = strict_str_list(server_meta, "code_challenge_methods_supported")
@@ -661,24 +651,32 @@ def cimd_client_id(url: str) -> str:
     return url
 
 
-def _declared_service(document: dict[str, Any], must_declare: str) -> _DeclaredService:
+def _declared_service(
+    document: dict[str, Any], must_declare: str, url_validator: UrlValidator | None
+) -> _DeclaredService:
     """Return what a protected-resource document states about the service it describes.
 
     RFC 9728 section 2 makes both statements required, so a document missing either describes no
-    service a client could reach. The authorization server is read for what it states of itself, not
-    for whether a policy permits the URL, which is a separate question about reaching it.
+    service a client could reach. A declared authorization server this library will not fetch describes
+    none either, so it is held to the same rules as every other URL discovery reads.
 
     Args:
         document: The decoded protected-resource metadata.
         must_declare: The identifier the document must declare.
+        url_validator: Optional policy invoked on the authorization server the document declares.
 
     Returns:
         The statements the document makes about the service it describes.
 
     Raises:
         McpDiscoveryError: If the document declares no authorization server, declares one carrying a
-            query or a fragment, or declares no resource identifier it is entitled to.
+            query or a fragment, declares no resource identifier it is entitled to, or declares an
+            authorization server this library will not fetch.
+        OAuthError: As raised by ``url_validator``, unchanged.
     """
+    # A document naming another resource is untrusted as a whole, so nothing it states about an
+    # authorization server is read and none of it reaches the caller's policy.
+    resource = _declared_resource(document, must_declare)
     auth_servers = document.get("authorization_servers")
     auth_server = ""
     if isinstance(auth_servers, list):
@@ -691,7 +689,8 @@ def _declared_service(document: dict[str, Any], must_declare: str) -> _DeclaredS
     if has_query(auth_server) or has_fragment(auth_server):
         msg = "protected resource metadata declares an authorization server with a query or a fragment"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-    return _DeclaredService(auth_server, _declared_resource(document, must_declare))
+    _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=False)
+    return _DeclaredService(auth_server, resource)
 
 
 def _declared_resource(document: dict[str, Any], must_declare: str) -> str:
@@ -742,24 +741,9 @@ def _declared_resource(document: dict[str, Any], must_declare: str) -> str:
     return resource
 
 
-def _declares_a_usable_service(document: dict[str, Any], must_declare: str) -> bool:
-    """Return whether a protected-resource document states what reaching its service needs.
-
-    This answers the question :func:`_declared_service` answers by refusing, so the two cannot disagree
-    about which documents describe a usable service.
-
-    Args:
-        document: The decoded protected-resource metadata.
-        must_declare: The identifier the document must declare.
-
-    Returns:
-        Whether the document states a usable service.
-    """
-    try:
-        _declared_service(document, must_declare)
-    except McpDiscoveryError:
-        return False
-    return True
+def _reads_nothing(document: dict[str, Any], must_declare: None, url_validator: UrlValidator | None) -> None:
+    """Read nothing out of a metadata document, for a fetch that holds it to no statement of its own."""
+    del document, must_declare, url_validator
 
 
 def _issued_registration(stated: _StatedRegistration | _UnusableRegistration) -> ClientRegistration:
@@ -1150,6 +1134,83 @@ def _url_fault(*, caller_supplied: bool) -> tuple[type[OAuthError], FailureKind]
     return McpDiscoveryError, FailureKind.REFUSED
 
 
+def _required_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str:
+    """Return the URL a required authorization server endpoint states.
+
+    RFC 8414 section 2 requires the endpoint, so metadata stating no URL this library will use for it is
+    incomplete and ends discovery. The refusal names the member, which is what an operator reads in the
+    document.
+
+    Args:
+        document: The decoded authorization server metadata.
+        member: The required endpoint member to read.
+        url_validator: Optional policy invoked on the URL the member states.
+
+    Returns:
+        The URL, once it passes.
+
+    Raises:
+        McpDiscoveryError: If the member states no URL, states a value that is not a string, or states
+            a URL this library will not use.
+        OAuthError: As a caller's own hook raised it.
+    """
+    # The member is required, so an omitted one, a null and an empty string are the same answer.
+    url = document.get(member)
+    if url is None or url == "":
+        msg = f"authorization server metadata states no {member}"
+        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
+    # A value of another type states the member, so it is refused for what it is rather than as a URL
+    # this library could not parse.
+    if not isinstance(url, str):
+        msg = f"authorization server metadata states a {member} that is not a URL"
+        raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
+    _validate_url(url, url_validator, subject=member, caller_supplied=False)
+    return url
+
+
+def _optional_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str | None:
+    """Return the URL an optional authorization server endpoint states, or ``None`` where it states none usable.
+
+    RFC 8414 section 2 requires no such endpoint, so the metadata is complete without one. A value this
+    library will not use therefore costs that endpoint alone rather than ending discovery, whether this
+    library's own rules or the caller's policy refused it, and whether the value is a URL at all.
+    A document stating the member at all and a document stating none are different answers, so only the
+    first is logged, because the return value cannot tell them apart. A value this library refused is
+    logged at WARNING. A member holding no value is logged at DEBUG, because it carries no mistake for
+    an operator to correct.
+
+    Args:
+        document: The decoded authorization server metadata.
+        member: The optional endpoint member to read.
+        url_validator: Optional policy invoked on the URL the member states.
+
+    Returns:
+        The URL, or ``None`` where the member states none this library will use.
+    """
+    # A member the document states holds a value, so only an omitted member is silent.
+    if member not in document:
+        return None
+    url = document[member]
+    # A null and an empty string are what a serializer writes for a field it holds no value for, so
+    # neither states a mistake an operator could correct. The spelling is named, because the line's one
+    # job is to answer why this endpoint is absent.
+    if url is None or url == "":
+        spelling = "a null" if url is None else "an empty string"
+        logger.debug("MCP discovery: authorization server metadata states %s for %s", spelling, member)
+        return None
+    # A refusal's own text can name a caller's policy, so only the member is stated.
+    refused = "MCP discovery: authorization server metadata states a %s this library will not use"
+    if not isinstance(url, str):
+        logger.warning(refused, member)
+        return None
+    try:
+        _validate_url(url, url_validator, subject=member, caller_supplied=False)
+    except OAuthError:
+        logger.warning(refused, member)
+        return None
+    return url
+
+
 def _validate_url(url: str, url_validator: UrlValidator | None, *, subject: str, caller_supplied: bool) -> None:
     """Refuse an MCP OAuth URL that will not be requested, by this library's rules and then the caller's.
 
@@ -1458,6 +1519,26 @@ def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryErro
     return McpDiscoveryError(f"{what} {outcome.fault.value}", kind=outcome.kind)
 
 
+def _costs_only_its_turn(candidate: _Candidate[Any], what: str) -> bool:
+    """Return whether this candidate's refusal costs it only its turn.
+
+    A hint is what the well-known locations are the fallback for, so a hint's refusal leaves them to try.
+    Every other candidate's refusal decides the fetch.
+    The skip is logged.
+
+    Args:
+        candidate: The candidate that cannot be used.
+        what: The document being fetched, for the debug line.
+
+    Returns:
+        Whether the refusal leaves the remaining candidates to try.
+    """
+    if not candidate.is_hint:
+        return False
+    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
+    return True
+
+
 async def _fetch_first_metadata(
     candidates: Sequence[_Candidate[_Declares]],
     url_validator: UrlValidator | None,
@@ -1465,8 +1546,8 @@ async def _fetch_first_metadata(
     limits: RequestLimits,
     what: str,
     *,
-    hint_accepts: Callable[[dict[str, Any], _Declares], bool] | None = None,
-) -> _FetchedMetadata[_Declares] | _MetadataOutcome:
+    reads: Callable[[dict[str, Any], _Declares, UrlValidator | None], _Reads],
+) -> _FetchedMetadata[_Declares, _Reads] | _MetadataOutcome:
     """Fetch the first candidate URL that yields a JSON object, or state why none did.
 
     Tries each URL in order through a per-URL client from ``transport_factory``,
@@ -1481,18 +1562,20 @@ async def _fetch_first_metadata(
         transport_factory: Optional factory controlling the outbound connection.
         limits: The limits in force for each candidate's fetch.
         what: The document this fetches, for the error and the debug lines.
-        hint_accepts: Whether a document a hint served can be used. A hint whose document is not
-            accepted loses its turn. A candidate that is no hint is never asked, because its document
-            decides the fetch.
+        reads: What this fetch reads out of a decoded document, which refuses a document it cannot read.
+            It is given the same ``url_validator`` as the candidate URLs, so one policy decides both.
+            A refusal of a hint's document costs the hint its turn, and a refusal of any other
+            candidate's decides the fetch.
 
     Returns:
         The first candidate's body that is a JSON object, with what the candidate that served it holds
-        the document to, or, where no candidate yielded one, the fault that says most about the document
-        and what it says about a retry.
+        the document to and what ``reads`` read from it, or, where no candidate yielded one, the fault
+        that says most about the document and what it says about a retry.
 
     Raises:
         ConfigurationError: If a candidate the caller chose, and that is no hint, cannot be used.
-        McpDiscoveryError: If a candidate the other side chose, and that is no hint, cannot be used.
+        McpDiscoveryError: If a candidate the other side chose, and that is no hint, cannot be used, or
+            if ``reads`` refuses the document a candidate that is no hint served.
         OAuthError: As a caller's own hook raised it, for a candidate that is no hint.
     """
     observed: list[_MetadataOutcome] = []
@@ -1504,9 +1587,8 @@ async def _fetch_first_metadata(
             _validate_url(url, url_validator, subject=subject, caller_supplied=caller_supplied)
             client = _opened_client(url, transport_factory, limits, subject=subject, error_cls=McpDiscoveryError)
         except OAuthError:
-            if not candidate.is_hint:
+            if not _costs_only_its_turn(candidate, what):
                 raise
-            logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
             continue
         async with client:
             try:
@@ -1514,8 +1596,7 @@ async def _fetch_first_metadata(
             except httpx.InvalidURL as exc:
                 # A URL the client refuses is malformed input rather than a dead candidate, so it ends the
                 # fetch, unless it is the hint, which cannot decide the fetch however it proves unusable.
-                if candidate.is_hint:
-                    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
+                if _costs_only_its_turn(candidate, what):
                     continue
                 error_cls, error_kind = _url_fault(caller_supplied=caller_supplied)
                 raise error_cls(_malformed_url_message(subject), kind=error_kind) from exc
@@ -1541,10 +1622,13 @@ async def _fetch_first_metadata(
                 observed.append(unreadable)
                 continue
             if isinstance(payload, dict):
-                if candidate.is_hint and hint_accepts is not None and not hint_accepts(payload, candidate.must_declare):
-                    logger.debug("MCP discovery: %s hint cannot be used, so the remaining candidates are tried", what)
+                try:
+                    read = reads(payload, candidate.must_declare, url_validator)
+                except OAuthError:
+                    if not _costs_only_its_turn(candidate, what):
+                        raise
                     continue
-                return _FetchedMetadata(payload, candidate.must_declare)
+                return _FetchedMetadata(payload, candidate.must_declare, read)
             logger.debug("MCP discovery: %s returned a non-object JSON body", what)
             observed.append(unreadable)
     return _reported_outcome(observed)

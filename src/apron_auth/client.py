@@ -917,7 +917,8 @@ class _OAuthClientBase:
         revocation_url = self._config.revocation_url
         if not revocation_url:
             logger.warning(
-                "tokens from a refused token response stay valid, because the provider has no revocation endpoint"
+                "tokens from a refused token response stay valid, because the provider configuration "
+                "carries no revocation endpoint"
             )
             return
         await self._revoke_all(tokens, host=urlparse(revocation_url).hostname)
@@ -1064,17 +1065,19 @@ class _OAuthClientBase:
             ``True`` when the provider confirms revocation.
 
         Raises:
-            ConfigurationError: If the token is supplied as plain text, if the provider has no
-                revocation endpoint configured, or if the
-                handler refuses the configuration or the token it is given.
+            ConfigurationError: If the token is supplied as plain text, if the config carries no
+                revocation endpoint, or if the handler refuses the configuration or the token it
+                is given.
                 It chains nothing from the handler.
             RevocationError: If the revocation request fails or the
                 provider does not confirm it.
                 It chains nothing from the handler.
         """
         refuse_plain_text(token, "token", SecretToken)
+        # NOTE: A caller's own handler is reached below and is under no obligation to check this, so the
+        # rule runs here as well as in the handlers this library supplies.
         if not self._config.revocation_url:
-            msg = "revocation_url is not configured for this provider"
+            msg = "the provider configuration carries no revocation endpoint"
             raise ConfigurationError(msg)
 
         handler = self._revocation_handler

@@ -82,7 +82,13 @@ from apron_auth.models import (
 )
 from apron_auth.providers._identity_requests import identity_client, identity_transport
 from apron_auth.providers._jwks import IssuerSigningKeys
-from apron_auth.providers._openid_documents import fetch_document, optional_url, require_openid_issuer, require_url
+from apron_auth.providers._openid_documents import (
+    fetch_document,
+    optional_member_url,
+    require_openid_issuer,
+    require_url,
+    required_member_url,
+)
 from apron_auth.providers._presets import scope_sequence
 
 if TYPE_CHECKING:
@@ -156,6 +162,11 @@ async def discover(
     A document that does not declare ``issuer`` as its own is refused (OpenID Connect Discovery 1.0, section 4.3).
     Every later ``iss`` check therefore compares against an issuer the caller chose.
 
+    A URL this library will not fetch costs the smallest thing that still leaves a usable answer.
+    The authorization endpoint, the token endpoint and the signing key set are required, so one of those
+    ends discovery. Every other endpoint is required by nothing, so one of those is stated as ``None``
+    and discovery succeeds.
+
     Args:
         issuer: The issuer identifier, which the document must also name.
             It is the value an operator configures, and an authorization response's ``iss`` is checked against it.
@@ -171,12 +182,13 @@ async def discover(
             It is for local development only, and it logs a WARNING for each URL it lets through.
 
     Returns:
-        The discovered metadata, including the userinfo endpoint.
+        The discovered metadata, stating each optional endpoint the document named a usable URL for.
 
     Raises:
-        OidcDiscoveryError: If the issuer is malformed, or a URL is not ``https`` and ``allow_insecure_http`` is unset.
-            It is also raised if the document cannot be fetched or parsed, omits a required endpoint,
-            names no signing key set, or does not declare ``issuer`` as its own.
+        OidcDiscoveryError: If the issuer or the document URL is malformed, or is not ``https`` while
+            ``allow_insecure_http`` is unset.
+            It is also raised if the document cannot be fetched or parsed, does not declare ``issuer``
+            as its own, or names no URL this library will use for a required member.
     """
     url = discovery_url(issuer, allow_insecure_http=allow_insecure_http)
     if document_url is not None:
@@ -186,29 +198,23 @@ async def discover(
 
     require_openid_issuer(document, issuer)
 
-    authorize_url = document.get("authorization_endpoint")
-    token_url = document.get("token_endpoint")
-    if authorize_url is None or token_url is None:
-        msg = "OpenID provider configuration is missing an endpoint"
-        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
-    authorize_url = require_url(
-        authorize_url, field="authorization endpoint", allow_insecure_http=allow_insecure_http, caller_supplied=False
+    authorize_url = required_member_url(
+        document, key="authorization_endpoint", field="authorization endpoint", allow_insecure_http=allow_insecure_http
     )
-    token_url = require_url(
-        token_url, field="token endpoint", allow_insecure_http=allow_insecure_http, caller_supplied=False
+    token_url = required_member_url(
+        document, key="token_endpoint", field="token endpoint", allow_insecure_http=allow_insecure_http
     )
-    jwks_url = optional_url(document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http)
-    if jwks_url is None:
-        msg = "OpenID provider configuration names no signing key set"
-        raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
+    jwks_url = required_member_url(
+        document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http
+    )
 
-    userinfo_url = optional_url(
+    userinfo_url = optional_member_url(
         document, key="userinfo_endpoint", field="userinfo endpoint", allow_insecure_http=allow_insecure_http
     )
-    revocation_url = optional_url(
+    revocation_url = optional_member_url(
         document, key="revocation_endpoint", field="revocation endpoint", allow_insecure_http=allow_insecure_http
     )
-    registration_url = optional_url(
+    registration_url = optional_member_url(
         document, key="registration_endpoint", field="registration endpoint", allow_insecure_http=allow_insecure_http
     )
 
@@ -311,7 +317,9 @@ def preset(
 
     Raises:
         ConfigurationError: If ``client_secret`` states no secret,
-            or the metadata names no issuer or no signing key set, or holds a URL that :func:`discover` would refuse.
+            or the metadata names no issuer or no signing key set, or names a URL this library refuses.
+            Every URL the metadata names is held to that rule, an optional endpoint included, because
+            the caller chose it.
             It is also raised if the provider advertises only token-endpoint auth methods this library cannot perform,
             or code-challenge methods that exclude ``S256``.
             These are configuration faults, not discovery failures, so they do not raise :class:`OidcDiscoveryError`.
@@ -412,7 +420,7 @@ def identity_handler(
 
     Raises:
         ConfigurationError: If the metadata names no issuer or no signing key set,
-            or its issuer, userinfo endpoint or signing key set is a URL that :func:`discover` would refuse.
+            or its issuer, userinfo endpoint or signing key set is a URL this library refuses.
     """
     if metadata.issuer is None:
         msg = "OpenID provider metadata names no issuer; an identity handler could not be bound to one"
@@ -473,8 +481,8 @@ class OidcIdentityHandler:
 
         Args:
             issuer: The issuer this handler serves. It refuses a config that names any other issuer.
-            userinfo_url: The provider's userinfo endpoint.
-                It is ``None`` when the provider advertises none, and identity then rests on the ID token alone.
+            userinfo_url: The provider's userinfo endpoint, or ``None`` where there is none to use.
+                This handler then reads no userinfo, and identity rests on the ID token alone.
             jwks_url: The issuer's signing key set, which every ID token must verify against.
             transport_factory: Optional factory controlling the outbound connections for userinfo and the key set.
             trust_email_verified: Report the issuer's ``email_verified`` claim, as :func:`identity_handler` describes.
@@ -484,7 +492,7 @@ class OidcIdentityHandler:
 
         Raises:
             ConfigurationError: If the issuer, the userinfo endpoint or the signing key set is a URL
-                that :func:`discover` would refuse.
+                this library refuses.
         """
         try:
             require_url(
