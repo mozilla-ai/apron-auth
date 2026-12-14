@@ -1593,9 +1593,8 @@ class ServerMetadata(_RefusesWithoutRepeating, frozen=True, extra="forbid"):
             ``client_id_metadata_document_supported``; ``False`` when the
             metadata omits the flag.
         resource: The protected resource's RFC 8707 resource identifier, taken
-            from the RFC 9728 protected-resource metadata ``resource`` field;
-            ``None`` when this metadata was built by hand, or discovered from a
-            server that publishes no protected-resource document.
+            from the RFC 9728 protected-resource metadata ``resource`` field,
+            or ``None`` where no resource identifier is in force.
             This is the canonical URI to which a token's audience is bound.
         userinfo_url: The OpenID Connect userinfo endpoint to use, or ``None``
             where there is none to use.

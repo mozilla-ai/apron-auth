@@ -236,10 +236,8 @@ async def discover(
     A protected-resource document must declare the resource identifier RFC 9728 requires of it, so a token
     issued through the returned metadata names the audience it is for, and must declare the identifier the
     location that served it stands for, so it cannot name another service.
-    A server that states it publishes no protected-resource metadata, and for which the caller named no
-    such document, is read as its own authorization server: its RFC 8414 metadata is fetched at its
-    origin, and is accepted only where the document declares that origin as its issuer, however it spells
-    it. No endpoint is guessed, so an absent one is still a refusal, and no resource identifier is invented.
+    A server that publishes no protected-resource metadata states no authorization server, so discovery
+    ends there. No endpoint is guessed, so an absent one is still a refusal.
     The HTTPS requirement and the block on ``localhost`` names and on IP literals that are not globally
     reachable are defense-in-depth.
     They do not stop any other hostname that resolves to an internal address, so untrusted ``server_url``
@@ -253,8 +251,7 @@ async def discover(
             well-known locations are still tried. A document that states no
             usable service is one way it cannot be used, and a document
             declaring an authorization server this library will not fetch
-            states none. Passing one names a protected-resource document, so
-            the server's origin is not read as its own authorization server.
+            states none.
         url_validator: Optional policy invoked on each URL before it is
             requested; raising rejects that URL. Rejecting a URL fails
             discovery, except the ``resource_metadata_url`` hint, which loses
@@ -269,11 +266,9 @@ async def discover(
         The discovered metadata.
 
     Raises:
-        ConfigurationError: If a URL the caller chose is rejected: ``server_url``, a
-            protected-resource metadata URL derived from it, or, where the origin is
-            read as the authorization server, that origin and the metadata URLs
-            derived from it. ``server_url`` is rejected where it names no resource
-            identifier a token's audience could name.
+        ConfigurationError: If a URL the caller chose is rejected: ``server_url`` or a
+            protected-resource metadata URL derived from it. ``server_url`` is rejected
+            where it names no resource identifier a token's audience could name.
         McpDiscoveryError: If a URL a fetched document declares for a required value is
             rejected, no metadata document can be fetched, a required field is absent,
             the protected-resource metadata declares a resource identifier that is no
@@ -287,9 +282,8 @@ async def discover(
             A ``transport_factory`` that fails is reported here too, as a fault
             that is never retried.
         OAuthError: As raised by ``url_validator`` or ``transport_factory``, unchanged.
-            NOTE: A hint loses its turn however it proves unusable, and one that lost
-            its turn still names a document, so the origin is not read as the
-            authorization server either way.
+            NOTE: A hint loses its turn however it proves unusable, so an error
+            raised against the hint is not raised here.
     """
     _validate_url(server_url, url_validator, subject="server_url", caller_supplied=True)
 
@@ -303,23 +297,14 @@ async def discover(
         prm_document,
         reads=_declared_service,
     )
-    # No protected-resource metadata means the server's own origin was read as its authorization server,
-    # which declares no resource identifier and leaves none to invent.
-    resource_meta: dict[str, Any] | None = None
-    resource: str | None = None
     if isinstance(fetched, _MetadataOutcome):
-        if not _falls_back_to_origin(fetched, hinted=bool(resource_metadata_url)):
-            raise _no_document_error(prm_document, fetched)
-        auth_server = _origin(server_url)
-        _validate_url(auth_server, url_validator, subject="authorization server", caller_supplied=True)
-    else:
-        resource_meta = fetched.document
-        auth_server = fetched.read.authorization_server
-        resource = fetched.read.resource
+        raise _no_document_error(prm_document, fetched)
+    auth_server = fetched.read.authorization_server
+    resource = fetched.read.resource
 
     asm_document = "authorization server metadata"
     fetched_server_meta = await _fetch_first_metadata(
-        _asm_candidates(auth_server, caller_supplied=resource_meta is None),
+        _asm_candidates(auth_server),
         url_validator,
         transport_factory,
         limits,
@@ -329,8 +314,6 @@ async def discover(
     if isinstance(fetched_server_meta, _MetadataOutcome):
         raise _no_document_error(asm_document, fetched_server_meta)
     server_meta = fetched_server_meta.document
-    if resource_meta is None:
-        auth_server = _origin_issuer(server_meta, auth_server)
     try:
         require_declared_issuer(server_meta, auth_server)
     except IssuerNotDeclaredError as exc:
@@ -1375,7 +1358,7 @@ def _prm_candidates(resource_metadata_url: str | None, server_url: str) -> list[
     return candidates
 
 
-def _asm_candidates(auth_server: str, *, caller_supplied: bool) -> list[_Candidate[None]]:
+def _asm_candidates(auth_server: str) -> list[_Candidate[None]]:
     """Return the ordered RFC 8414 metadata URLs to try, with OIDC fallback, each with its source.
 
     A terminating slash on the identifier's path is removed before the well-known segment is inserted,
@@ -1386,8 +1369,6 @@ def _asm_candidates(auth_server: str, *, caller_supplied: bool) -> list[_Candida
 
     Args:
         auth_server: The authorization server identifier the URLs derive from.
-        caller_supplied: The identifier derives from an argument of this library's caller rather than from
-            a fetched document, so a refusal of a URL is a fault in the caller's own configuration.
     """
     parsed = urlsplit(auth_server)
     base = f"{parsed.scheme}://{parsed.netloc}"
@@ -1403,7 +1384,7 @@ def _asm_candidates(auth_server: str, *, caller_supplied: bool) -> list[_Candida
     )
     # RFC 8414 section 3.3 holds an authorization server document to its issuer through a separate rule,
     # so no candidate here states an identifier of its own.
-    return [_Candidate(url, caller_supplied=caller_supplied, is_hint=False, must_declare=None) for url in urls]
+    return [_Candidate(url, caller_supplied=False, is_hint=False, must_declare=None) for url in urls]
 
 
 def _reported_outcome(observed: Sequence[_MetadataOutcome]) -> _MetadataOutcome:
@@ -1459,58 +1440,6 @@ def _origin(url: str) -> str:
     port = parsed.port
     authority = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
     return f"{scheme}://{authority}"
-
-
-def _origin_issuer(document: dict[str, Any], origin: str) -> str:
-    """Return an identifier to hold the document to: its own issuer where that names ``origin``, else ``origin``.
-
-    An origin read as an authorization server is this library's own construction rather than an identifier
-    a document declared, so every spelling of that origin names the same server. RFC 6454 section 4 makes
-    an origin a scheme, a host and an effective port, and nothing else. The declared spelling becomes the
-    identifier, because RFC 9207 compares an authorization response's ``iss`` to it exactly.
-
-    An identifier that states a credential, a path below the root, a query or a fragment states something
-    the origin does not, as does an authority no HTTP client can read. None of those names the origin, so
-    each yields ``origin`` itself.
-
-    NOTE: This widens what the issuer check accepts; it performs no check of its own. The caller must still
-    hold the document to the identifier returned, which is what refuses a document naming another server.
-
-    Args:
-        document: The decoded authorization server metadata.
-        origin: The origin the document was fetched for.
-
-    Returns:
-        The declared issuer where it names ``origin``, and ``origin`` itself otherwise.
-    """
-    issuer = document.get(ServerMetadataMember.ISSUER.value)
-    if not isinstance(issuer, str) or authority_credential(issuer) is not AuthorityCredential.ABSENT:
-        return origin
-    if has_query(issuer) or has_fragment(issuer) or urlsplit(issuer).path not in ("", "/"):
-        return origin
-    return issuer if _origin(issuer) == origin else origin
-
-
-def _falls_back_to_origin(outcome: _MetadataOutcome, *, hinted: bool) -> bool:
-    """Return whether a protected-resource metadata fetch that found no document reads the server's origin.
-
-    The MCP authorization specification of 2025-03-26 predates protected-resource metadata, so a server
-    that publishes none may still state its OAuth endpoints at its own origin. Only a document the server
-    says it does not serve says that, and only where the caller named no document of its own.
-
-    Args:
-        outcome: What the fetch showed.
-        hinted: The caller passed a protected-resource metadata URL, which names a document and so names a
-            server that publishes one.
-
-    Returns:
-        Whether the origin is read as the server's own authorization server.
-
-    NOTE: A fault that may pass on retry stops the fallback although the fault itself says the document is
-    not published. A not-found that states when to come back is a throttle rather than an answer about the
-    document.
-    """
-    return not hinted and outcome.fault is _MetadataFault.UNPUBLISHED and not outcome.kind.retryable
 
 
 def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryError:
