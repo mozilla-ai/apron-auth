@@ -30,6 +30,7 @@ from apron_auth.mcp import (
     _is_blocked_host,
     _MetadataFault,
     _MetadataOutcome,
+    _origin,
     _prm_candidates,
     _reported_outcome,
     _secret_agrees,
@@ -2046,6 +2047,42 @@ class TestIsBlockedHost:
     )
     def test_classifies_host(self, host: str, blocked: bool) -> None:
         assert _is_blocked_host(host) is blocked
+
+
+class TestOrigin:
+    """The one spelling of a server that two URLs naming it both reduce to."""
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            pytest.param("https://MCP.Example.com", "https://mcp.example.com", id="the host case"),
+            pytest.param("HTTPS://mcp.example.com", "https://mcp.example.com", id="the scheme case"),
+            pytest.param("https://mcp.example.com:443", "https://mcp.example.com", id="the port HTTPS makes default"),
+            pytest.param("https://mcp.example.com/mcp?a=1#f", "https://mcp.example.com", id="path, query, fragment"),
+            pytest.param(
+                "https://user:pw@mcp.example.com",  # pragma: allowlist secret
+                "https://mcp.example.com",
+                id="userinfo",
+            ),
+            pytest.param(
+                "https://b\u00fccher.example.com",
+                "https://xn--bcher-kva.example.com",
+                id="an internationalized host",
+            ),
+            pytest.param("https://[2001:0db8:0000::0001]", "https://[2001:db8::1]", id="a long-form IPv6 literal"),
+            pytest.param("https://192.0.2.1/mcp", "https://192.0.2.1", id="an IPv4 literal"),
+        ],
+    )
+    def test_a_spelling_that_names_the_same_server(self, url: str, expected: str) -> None:
+        """RFC 3986 sections 3.2.3 and 6.2.2.1 state which parts of a URL do not change the server it names."""
+        assert _origin(url) == expected
+
+    def test_an_ipv6_literal_keeps_the_brackets_its_authority_needs(self) -> None:
+        """An address literal is bracketed in a URL authority, so the key a request is built from keeps them."""
+        assert _origin("https://[2001:db8::1]/mcp") == "https://[2001:db8::1]"
+
+    def test_a_port_the_scheme_does_not_make_default_names_another_server(self) -> None:
+        assert _origin("https://mcp.example.com:8443") != _origin("https://mcp.example.com")
 
 
 class TestPrmCandidateUrls:
