@@ -51,6 +51,7 @@ from apron_auth._clock import CLOCK_SKEW_SECONDS
 from apron_auth._discovery import (
     CONFIDENTIAL_AUTH_METHODS,
     MetadataListNotStringsError,
+    ServerMetadataMember,
     str_list,
     strict_str_list,
 )
@@ -199,43 +200,59 @@ async def discover(
     require_openid_issuer(document, issuer)
 
     authorize_url = required_member_url(
-        document, key="authorization_endpoint", field="authorization endpoint", allow_insecure_http=allow_insecure_http
+        document,
+        member=ServerMetadataMember.AUTHORIZATION_ENDPOINT,
+        field="authorization endpoint",
+        allow_insecure_http=allow_insecure_http,
     )
     token_url = required_member_url(
-        document, key="token_endpoint", field="token endpoint", allow_insecure_http=allow_insecure_http
+        document,
+        member=ServerMetadataMember.TOKEN_ENDPOINT,
+        field="token endpoint",
+        allow_insecure_http=allow_insecure_http,
     )
     jwks_url = required_member_url(
-        document, key="jwks_uri", field="signing key set", allow_insecure_http=allow_insecure_http
+        document, member=ServerMetadataMember.JWKS_URI, field="signing key set", allow_insecure_http=allow_insecure_http
     )
 
     userinfo_url = optional_member_url(
-        document, key="userinfo_endpoint", field="userinfo endpoint", allow_insecure_http=allow_insecure_http
+        document,
+        member=ServerMetadataMember.USERINFO_ENDPOINT,
+        field="userinfo endpoint",
+        allow_insecure_http=allow_insecure_http,
     )
     revocation_url = optional_member_url(
-        document, key="revocation_endpoint", field="revocation endpoint", allow_insecure_http=allow_insecure_http
+        document,
+        member=ServerMetadataMember.REVOCATION_ENDPOINT,
+        field="revocation endpoint",
+        allow_insecure_http=allow_insecure_http,
     )
     registration_url = optional_member_url(
-        document, key="registration_endpoint", field="registration endpoint", allow_insecure_http=allow_insecure_http
+        document,
+        member=ServerMetadataMember.REGISTRATION_ENDPOINT,
+        field="registration endpoint",
+        allow_insecure_http=allow_insecure_http,
     )
 
     try:
-        code_challenge_methods = strict_str_list(document, "code_challenge_methods_supported")
-        auth_methods = strict_str_list(document, "token_endpoint_auth_methods_supported")
+        code_challenge_methods = strict_str_list(document, ServerMetadataMember.CODE_CHALLENGE_METHODS_SUPPORTED)
+        auth_methods = strict_str_list(document, ServerMetadataMember.TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED)
     except MetadataListNotStringsError as exc:
-        msg = f"OpenID provider configuration has a malformed {exc.key}"
+        msg = f"OpenID provider configuration has a malformed {exc.member.value}"
         raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
+    stated_iss_support = document.get(ServerMetadataMember.AUTHORIZATION_RESPONSE_ISS_PARAMETER_SUPPORTED.value)
     values: dict[str, Any] = {
         "authorize_url": authorize_url,
         "token_url": token_url,
         "registration_url": registration_url,
         "revocation_url": revocation_url,
         # An advisory list that a provider malforms should not fail discovery, so it is read leniently.
-        "scopes_supported": str_list(document.get("scopes_supported")),
+        "scopes_supported": str_list(document.get(ServerMetadataMember.SCOPES_SUPPORTED.value)),
         "code_challenge_methods": code_challenge_methods,
         "token_endpoint_auth_methods": auth_methods,
         "issuer": issuer,
-        "iss_parameter_supported": document.get("authorization_response_iss_parameter_supported") is True,
+        "iss_parameter_supported": stated_iss_support is True,
         "userinfo_url": userinfo_url,
         "jwks_url": jwks_url,
     }
