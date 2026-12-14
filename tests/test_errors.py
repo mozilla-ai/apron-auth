@@ -408,6 +408,30 @@ class TestExchangeIsNeverRetryable:
         assert TokenRefreshError("boom", kind=FailureKind.SERVER_ERROR).retryable is True
 
 
+class TestDiscoveryStatesItsRetryability:
+    """Discovery reads one document from several locations, so the kind of one of them is not the whole story."""
+
+    @pytest.mark.parametrize("kind", list(FailureKind))
+    def test_retryability_follows_the_kind_where_none_is_stated(self, kind: FailureKind) -> None:
+        err = McpDiscoveryError("boom", kind=kind)
+        assert err.retryable is kind.retryable
+
+    def test_a_retry_may_be_stated_where_the_kind_denies_one(self) -> None:
+        err = McpDiscoveryError("boom", kind=FailureKind.REFUSED, retryable=True)
+        assert err.kind is FailureKind.REFUSED
+        assert err.retryable is True
+
+    def test_a_retry_may_be_refused_where_the_kind_invites_one(self) -> None:
+        err = McpDiscoveryError("boom", kind=FailureKind.SERVER_ERROR, retryable=False)
+        assert err.kind is FailureKind.SERVER_ERROR
+        assert err.retryable is False
+
+    @pytest.mark.parametrize("stated", ["maybe", 1, 0, None.__class__])
+    def test_a_retryability_that_is_not_true_or_false_is_refused(self, stated: object) -> None:
+        with pytest.raises(TypeError, match="retryable"):
+            McpDiscoveryError("boom", kind=FailureKind.REFUSED, retryable=stated)  # type: ignore[arg-type]
+
+
 class TestPickling:
     """Errors cross process boundaries in worker pools, so their classification must survive a round trip."""
 
@@ -427,6 +451,20 @@ class TestPickling:
         assert back.kind is FailureKind.REJECTED
         assert back.error_code == "access_denied"
         assert back.retryable is False
+
+    def test_a_discovery_error_keeps_a_stated_retryability(self) -> None:
+        err = McpDiscoveryError("not published", kind=FailureKind.REFUSED, retryable=True)
+        back = pickle.loads(pickle.dumps(err))
+        assert type(back) is McpDiscoveryError
+        assert back.kind is FailureKind.REFUSED
+        assert back.retryable is True
+
+    def test_a_discovery_error_pickled_without_a_stated_retryability_still_answers(self) -> None:
+        err = McpDiscoveryError("boom", kind=FailureKind.SERVER_ERROR)
+        del err.__dict__["_stated_retryable"]
+        back = pickle.loads(pickle.dumps(err))
+        assert "_stated_retryable" not in back.__dict__
+        assert back.retryable is True
 
     def test_a_validation_error_keeps_its_reason(self) -> None:
         err = TokenValidationError("bad signature", reason=TokenValidationReason.SIGNATURE)

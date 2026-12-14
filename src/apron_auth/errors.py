@@ -3,7 +3,9 @@
 Every error is organized on two axes.
 The class says which step failed: the authorization response, the code exchange, a refresh, a revocation,
 an identity fetch, or a discovery.
-The ``kind`` says what went wrong in a way a caller can act on, and ``retryable`` follows from it.
+The ``kind`` says what went wrong in a way a caller can act on.
+``retryable`` says whether the same request may succeed later, and follows from the kind
+unless the class states its own rule.
 """
 
 from __future__ import annotations
@@ -196,7 +198,29 @@ class IssuerValidationError(OAuthError):
 
 
 class McpDiscoveryError(OAuthError):
-    """MCP OAuth metadata discovery failed."""
+    """MCP OAuth metadata discovery failed.
+
+    ``retryable`` follows the kind unless a raise states it, because the kind and the retryability of a
+    discovery failure are not always decided by the same observation.
+    """
+
+    # NOTE: Unpickling bypasses __init__, so an error whose stored state lacks this key still answers.
+    _stated_retryable: bool | None = None
+
+    def __init__(self, *args: object, kind: FailureKind | None = None, retryable: bool | None = None) -> None:
+        """Record the failure, keeping any retryability stated in place of the kind's."""
+        super().__init__(*args, kind=kind)
+        if retryable is not None and not isinstance(retryable, bool):
+            msg = f"{type(self).__name__} needs a retryable of True or False"
+            raise TypeError(msg)
+        self._stated_retryable = retryable
+
+    @property
+    def retryable(self) -> bool:
+        """Whether discovery may succeed later without any change, fixed when the error is raised."""
+        if self._stated_retryable is None:
+            return self.kind.retryable
+        return self._stated_retryable
 
 
 class McpRegistrationError(OAuthError):
