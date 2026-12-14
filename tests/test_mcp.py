@@ -5,6 +5,7 @@ import json
 import logging
 import time
 import traceback
+from itertools import combinations_with_replacement, permutations
 from urllib.parse import urlsplit
 
 import httpx
@@ -27,11 +28,11 @@ from apron_auth.mcp import (
     _asm_candidates,
     _honor_registered_auth_method,
     _is_blocked_host,
+    _metadata_report,
     _MetadataFault,
     _MetadataOutcome,
     _origin,
     _prm_candidates,
-    _reported_outcome,
     _secret_agrees,
     _select_auth_method,
     _validate_url,
@@ -622,20 +623,36 @@ class TestDiscover:
         assert exc_info.value.kind is FailureKind.REFUSED
         assert exc_info.value.retryable is False
 
-    async def test_an_outage_decides_over_a_candidate_that_answered(self, httpx_mock: HTTPXMock) -> None:
-        """A corrupt document does not settle a fetch whose other candidate may still serve one."""
+    async def test_an_outage_does_not_hide_a_corrupt_document_and_still_invites_a_retry(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """The document that answered is what the caller debugs, and the candidate that did not may serve one later."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, content=b"not json")
         httpx_mock.add_response(url=_ASM_OIDC, status_code=503)
-        with pytest.raises(McpDiscoveryError, match="could not be fetched") as exc_info:
+        with pytest.raises(McpDiscoveryError, match="is not a JSON object") as exc_info:
             await discover("https://mcp.example.com")
-        assert exc_info.value.kind is FailureKind.SERVER_ERROR
+        assert exc_info.value.kind is FailureKind.REFUSED
         assert exc_info.value.retryable is True
 
-    async def test_a_not_found_naming_a_time_to_come_back_decides(self, httpx_mock: HTTPXMock) -> None:
-        """It is read as temporary, so it decides over a corrupt document although it says least."""
+    async def test_a_not_found_naming_a_time_to_come_back_does_not_hide_a_corrupt_document(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """The fallback's not-found says least about the document, and its invitation to come back still holds."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, content=b"not json")
+        httpx_mock.add_response(url=_ASM_OIDC, status_code=404, headers={"Retry-After": "30"})
+        with pytest.raises(McpDiscoveryError, match="is not a JSON object") as exc_info:
+            await discover("https://mcp.example.com")
+        assert exc_info.value.kind is FailureKind.REFUSED
+        assert exc_info.value.retryable is True
+
+    async def test_a_not_found_everywhere_naming_a_time_to_come_back_invites_a_retry(
+        self, httpx_mock: HTTPXMock
+    ) -> None:
+        """A server that does not serve the document yet may serve it later, whichever candidate named the time."""
+        httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
+        httpx_mock.add_response(url=_ASM_ROOT, status_code=404)
         httpx_mock.add_response(url=_ASM_OIDC, status_code=404, headers={"Retry-After": "30"})
         with pytest.raises(McpDiscoveryError, match="is not published") as exc_info:
             await discover("https://mcp.example.com")
@@ -2089,39 +2106,82 @@ class TestAsmCandidateUrls:
         assert not any(candidate.caller_supplied for candidate in candidates)
 
 
-class TestReportedOutcome:
+class TestMetadataReport:
     _UNAVAILABLE = _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.REJECTED)
     _UNPUBLISHED = _MetadataOutcome(_MetadataFault.UNPUBLISHED, FailureKind.REJECTED)
     _UNREADABLE = _MetadataOutcome(_MetadataFault.UNREADABLE, FailureKind.REFUSED)
+    _OUTAGE = _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.SERVER_ERROR)
+    _COMEBACK = _MetadataOutcome(_MetadataFault.UNPUBLISHED, FailureKind.SERVER_ERROR)
 
-    def test_a_retryable_outcome_decides_over_a_fault_that_outranks_it(self) -> None:
-        """A candidate that failed retryably was never really tried, whatever another candidate showed."""
-        outage = _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.SERVER_ERROR)
-        assert _reported_outcome([self._UNREADABLE, outage]) == outage
-        assert _reported_outcome([outage, self._UNREADABLE]) == outage
+    def test_the_fault_that_says_most_is_reported(self) -> None:
+        assert _metadata_report([self._UNREADABLE, self._UNPUBLISHED]).fault is _MetadataFault.UNREADABLE
+        assert _metadata_report([self._UNPUBLISHED, self._UNREADABLE]).fault is _MetadataFault.UNREADABLE
+        assert _metadata_report([self._UNAVAILABLE, self._UNPUBLISHED]).fault is _MetadataFault.UNAVAILABLE
+        assert _metadata_report([self._UNPUBLISHED, self._UNAVAILABLE]).fault is _MetadataFault.UNAVAILABLE
+        assert _metadata_report([self._UNREADABLE, self._UNAVAILABLE]).fault is _MetadataFault.UNREADABLE
 
-    def test_a_retryable_outcome_decides_although_its_fault_says_least(self) -> None:
-        """A not-found naming a time to come back carries the lowest rank and still decides."""
-        comeback = _MetadataOutcome(_MetadataFault.UNPUBLISHED, FailureKind.SERVER_ERROR)
-        assert _reported_outcome([self._UNREADABLE, comeback]) == comeback
+    def test_a_candidate_inviting_a_retry_does_not_hide_a_fault_that_outranks_it(self) -> None:
+        """A caller debugging a document that did not decode is told about the document, not about a fallback."""
+        assert _metadata_report([self._UNREADABLE, self._COMEBACK]).fault is _MetadataFault.UNREADABLE
+        assert _metadata_report([self._COMEBACK, self._UNREADABLE]).fault is _MetadataFault.UNREADABLE
+        assert _metadata_report([self._UNREADABLE, self._OUTAGE]).fault is _MetadataFault.UNREADABLE
+        assert _metadata_report([self._OUTAGE, self._UNREADABLE]).fault is _MetadataFault.UNREADABLE
 
-    def test_the_fault_that_says_most_decides_among_the_rest(self) -> None:
-        assert _reported_outcome([self._UNREADABLE, self._UNPUBLISHED]) == self._UNREADABLE
-        assert _reported_outcome([self._UNPUBLISHED, self._UNREADABLE]) == self._UNREADABLE
-        assert _reported_outcome([self._UNAVAILABLE, self._UNPUBLISHED]) == self._UNAVAILABLE
-        assert _reported_outcome([self._UNPUBLISHED, self._UNAVAILABLE]) == self._UNAVAILABLE
-        assert _reported_outcome([self._UNREADABLE, self._UNAVAILABLE]) == self._UNREADABLE
+    def test_the_kind_comes_from_the_candidate_whose_fault_is_reported(self) -> None:
+        assert _metadata_report([self._UNREADABLE, self._COMEBACK]).kind is FailureKind.REFUSED
+        assert _metadata_report([self._UNAVAILABLE, self._COMEBACK]).kind is FailureKind.REJECTED
+        assert _metadata_report([self._OUTAGE, self._UNPUBLISHED]).kind is FailureKind.SERVER_ERROR
+
+    def test_one_candidate_inviting_a_retry_makes_the_fetch_retryable(self) -> None:
+        """A later fetch tries that candidate again, so its invitation holds whatever fault is reported."""
+        assert _metadata_report([self._UNREADABLE, self._COMEBACK]).retryable is True
+        assert _metadata_report([self._COMEBACK, self._UNREADABLE]).retryable is True
+        assert _metadata_report([self._UNAVAILABLE, self._COMEBACK]).retryable is True
+        assert _metadata_report([self._COMEBACK, self._UNAVAILABLE]).retryable is True
+        assert _metadata_report([self._UNREADABLE, self._OUTAGE]).retryable is True
+        assert _metadata_report([self._OUTAGE, self._UNREADABLE]).retryable is True
+
+    def test_a_not_found_everywhere_still_invites_a_retry_where_one_named_a_time(self) -> None:
+        """A server that does not serve the document yet may serve it later, so the invitation must survive."""
+        assert _metadata_report([self._COMEBACK, self._UNPUBLISHED]).retryable is True
+        assert _metadata_report([self._UNPUBLISHED, self._COMEBACK]).retryable is True
+        assert _metadata_report([self._COMEBACK, self._COMEBACK]).retryable is True
+
+    def test_a_fetch_no_candidate_invited_back_is_not_retryable(self) -> None:
+        assert _metadata_report([self._UNREADABLE, self._UNPUBLISHED]).retryable is False
+        assert _metadata_report([self._UNAVAILABLE, self._UNPUBLISHED]).retryable is False
+        assert _metadata_report([self._UNREADABLE, self._UNAVAILABLE]).retryable is False
+
+    def test_no_reordering_changes_the_message_or_the_retry_answer(self) -> None:
+        """Discovery tries a fixed candidate order, so either of them left to that order would be a lottery."""
+        universe = [_MetadataOutcome(fault, kind) for fault in _MetadataFault for kind in FailureKind]
+        for size in (1, 2, 3):
+            for combination in combinations_with_replacement(universe, size):
+                reported = {
+                    (report.fault, report.retryable)
+                    for report in (_metadata_report(list(order)) for order in permutations(combination))
+                }
+                assert len(reported) == 1, combination
 
     def test_not_published_is_reported_only_where_every_candidate_showed_it(self) -> None:
         """A not-found everywhere is the one answer that says the server publishes no such document."""
-        assert _reported_outcome([self._UNPUBLISHED, self._UNPUBLISHED]) == self._UNPUBLISHED
+        assert _metadata_report([self._UNPUBLISHED, self._UNPUBLISHED]).fault is _MetadataFault.UNPUBLISHED
 
-    def test_candidates_showing_one_fault_are_settled_by_the_order_they_were_tried(self) -> None:
+    def test_one_fault_shown_twice_reports_the_kind_that_invited_a_retry(self) -> None:
+        """Reporting a kind that denies a retry beside a retryability that invites one reads as a contradiction."""
+        assert _metadata_report([self._UNAVAILABLE, self._OUTAGE]).kind is FailureKind.SERVER_ERROR
+        assert _metadata_report([self._OUTAGE, self._UNAVAILABLE]).kind is FailureKind.SERVER_ERROR
+
+    def test_one_fault_shown_twice_with_no_retry_is_settled_by_the_order_they_were_tried(self) -> None:
+        """Both kinds deny a retry and name the same fault, so which is reported changes nothing a caller acts on."""
         later = _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.REFUSED)
-        assert _reported_outcome([self._UNAVAILABLE, later]) == self._UNAVAILABLE
+        assert _metadata_report([self._UNAVAILABLE, later]).kind is FailureKind.REJECTED
 
     def test_no_candidate_tried_says_nothing_about_the_document(self) -> None:
-        assert _reported_outcome([]) == _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.REFUSED)
+        report = _metadata_report([])
+        assert report.fault is _MetadataFault.UNAVAILABLE
+        assert report.kind is FailureKind.REFUSED
+        assert report.retryable is False
 
     def test_every_fault_ranks_on_its_own(self) -> None:
         """A shared rank would let the order of the candidates decide again."""
