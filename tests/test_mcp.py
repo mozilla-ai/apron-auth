@@ -593,7 +593,7 @@ class TestDiscover:
         assert meta.authorize_url == "https://auth.example.com/authorize"
 
     async def test_an_outage_on_one_candidate_makes_discovery_retryable(self, httpx_mock: HTTPXMock) -> None:
-        """A server error on the primary metadata URL is not hidden by the fallback's usual 404."""
+        """The OpenID Connect fallback's 404 does not hide a server error on the authorization server metadata URL."""
         httpx_mock.add_response(url=_PRM_ROOT, json=_prm_payload())
         httpx_mock.add_response(url=_ASM_ROOT, status_code=503)
         httpx_mock.add_response(url=_ASM_OIDC, status_code=404)
