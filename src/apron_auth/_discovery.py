@@ -22,6 +22,31 @@ CONFIDENTIAL_AUTH_METHODS = (
 )
 
 
+class ServerMetadataMember(Enum):
+    """Each member is one metadata value this library reads from an authorization server.
+
+    RFC 8414 and OpenID Connect Discovery 1.0 describe one document shape under two names, so one set
+    of members answers for both. A protected resource states its own metadata in a different document,
+    whose members are not here.
+
+    A member's value is its wire name. A member is not that string, so every use of the wire name
+    states the conversion and a member cannot reach a document or a message by accident.
+    """
+
+    AUTHORIZATION_ENDPOINT = "authorization_endpoint"
+    AUTHORIZATION_RESPONSE_ISS_PARAMETER_SUPPORTED = "authorization_response_iss_parameter_supported"
+    CLIENT_ID_METADATA_DOCUMENT_SUPPORTED = "client_id_metadata_document_supported"
+    CODE_CHALLENGE_METHODS_SUPPORTED = "code_challenge_methods_supported"
+    ISSUER = "issuer"
+    JWKS_URI = "jwks_uri"
+    REGISTRATION_ENDPOINT = "registration_endpoint"
+    REVOCATION_ENDPOINT = "revocation_endpoint"
+    SCOPES_SUPPORTED = "scopes_supported"
+    TOKEN_ENDPOINT = "token_endpoint"
+    TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED = "token_endpoint_auth_methods_supported"
+    USERINFO_ENDPOINT = "userinfo_endpoint"
+
+
 class IssuerRefusalReason(Enum):
     """Each member is one issuer condition a metadata document can fail."""
 
@@ -53,17 +78,17 @@ class MetadataListNotStringsError(Exception):
     NOTE: This is not one of the library's errors, so each caller must wrap it in the error for its own phase.
 
     Attributes:
-        key: The member that was refused.
+        member: The member that was refused.
     """
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, member: ServerMetadataMember) -> None:
         """Create the refusal.
 
         Args:
-            key: The member that is not a list of strings.
+            member: The member that is not a list of strings.
         """
-        super().__init__(key)
-        self.key = key
+        super().__init__(member.value)
+        self.member = member
 
 
 def require_declared_issuer(document: Mapping[str, object], expected: str) -> None:
@@ -80,7 +105,7 @@ def require_declared_issuer(document: Mapping[str, object], expected: str) -> No
     Raises:
         IssuerNotDeclaredError: If the document declares no issuer or a different one, naming which in ``reason``.
     """
-    issuer = document.get("issuer")
+    issuer = document.get(ServerMetadataMember.ISSUER.value)
     if not isinstance(issuer, str) or not issuer:
         raise IssuerNotDeclaredError(IssuerRefusalReason.ABSENT)
     if issuer != expected:
@@ -143,7 +168,7 @@ def str_list(value: object) -> list[str]:
     return []
 
 
-def strict_str_list(document: Mapping[str, object], key: str) -> list[str]:
+def strict_str_list(document: Mapping[str, object], member: ServerMetadataMember) -> list[str]:
     """Return a metadata list member that gates a decision, refusing a malformed one.
 
     A present but malformed value is an error rather than an absence. Read leniently it becomes an empty
@@ -152,7 +177,7 @@ def strict_str_list(document: Mapping[str, object], key: str) -> list[str]:
 
     Args:
         document: The metadata document.
-        key: The member to read.
+        member: The member to read.
 
     Returns:
         The strings the member states, or ``[]`` when the document states the member not at all.
@@ -161,10 +186,10 @@ def strict_str_list(document: Mapping[str, object], key: str) -> list[str]:
         MetadataListNotStringsError: If the member is present and is not a list of strings, a member
             written as ``null`` included.
     """
-    if key not in document:
+    if member.value not in document:
         return []
-    value = document[key]
+    value = document[member.value]
     if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
-        raise MetadataListNotStringsError(key)
+        raise MetadataListNotStringsError(member)
     # A new list, so a caller cannot reach back into the document through it, as the lenient reader also does not.
     return list(value)

@@ -12,6 +12,7 @@ from apron_auth._discovery import (
     IssuerNotDeclaredError,
     IssuerRefusalReason,
     NoTransportError,
+    ServerMetadataMember,
     discovery_client,
     require_declared_issuer,
 )
@@ -129,7 +130,9 @@ def require_openid_issuer(document: dict[str, Any], expected: str) -> None:
         raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
 
-def required_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str:
+def required_member_url(
+    document: dict[str, Any], *, member: ServerMetadataMember, field: str, allow_insecure_http: bool
+) -> str:
     """Return the URL a required member of a fetched document names.
 
     The member is required, so a document naming nothing usable there is incomplete and is refused.
@@ -138,7 +141,7 @@ def required_member_url(document: dict[str, Any], *, key: str, field: str, allow
 
     Args:
         document: The configuration document.
-        key: The document member to read.
+        member: The document member to read.
         field: What the URL is, for the error and the warning.
         allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
 
@@ -146,17 +149,19 @@ def required_member_url(document: dict[str, Any], *, key: str, field: str, allow
         The URL, once it passes.
 
     Raises:
-        OidcDiscoveryError: If the document names nothing at ``key``, or names an unacceptable URL.
+        OidcDiscoveryError: If the document names nothing at ``member``, or names an unacceptable URL.
     """
     # The member is required, so an omitted one, a null and an empty string are the same answer.
-    value = document.get(key)
+    value = document.get(member.value)
     if value is None or value == "":
         msg = f"OpenID provider configuration names no {field}"
         raise OidcDiscoveryError(msg, kind=FailureKind.REFUSED)
     return require_url(value, field=field, allow_insecure_http=allow_insecure_http, caller_supplied=False)
 
 
-def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow_insecure_http: bool) -> str | None:
+def optional_member_url(
+    document: dict[str, Any], *, member: ServerMetadataMember, field: str, allow_insecure_http: bool
+) -> str | None:
     """Return the URL an optional member of a fetched document names, or ``None`` where it names none usable.
 
     The member is optional, so the document is complete without it. A value this library will not use
@@ -169,7 +174,7 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
 
     Args:
         document: The configuration document.
-        key: The document member to read.
+        member: The document member to read.
         field: What the URL is, for the warning.
         allow_insecure_http: Let an ``http`` URL through, logging a WARNING.
 
@@ -177,9 +182,9 @@ def optional_member_url(document: dict[str, Any], *, key: str, field: str, allow
         The URL, or ``None`` where the document omits the member or names none this library will use.
     """
     # A member the document states holds a value, so only an omitted member is silent.
-    if key not in document:
+    if member.value not in document:
         return None
-    value = document[key]
+    value = document[member.value]
     # A null and an empty string are what a serializer writes for a field it holds no value for, so
     # neither states a mistake an operator could correct. The spelling is named, because the line's one
     # job is to answer why this endpoint is absent.

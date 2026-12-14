@@ -796,6 +796,29 @@ class TestSecurityRelevantLists:
         assert (await discover(ISSUER)).code_challenge_methods == []
 
 
+class TestSecurityRelevantFlags:
+    """A flag that gates a security check must be read from the member the provider published."""
+
+    async def test_a_document_advertising_the_iss_parameter_turns_the_check_on(self, httpx_mock: HTTPXMock) -> None:
+        """The client checks the iss parameter only where the provider says it sends one."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(authorization_response_iss_parameter_supported=True))
+
+        assert (await discover(ISSUER)).iss_parameter_supported is True
+
+    @pytest.mark.parametrize("stated", [False, None, "true", 1])
+    async def test_anything_short_of_a_true_leaves_the_check_off(self, httpx_mock: HTTPXMock, stated: object) -> None:
+        """Coercing the value would read the string "true" as consent the provider never gave."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document(authorization_response_iss_parameter_supported=stated))
+
+        assert (await discover(ISSUER)).iss_parameter_supported is False
+
+    async def test_a_document_omitting_the_member_leaves_the_check_off(self, httpx_mock: HTTPXMock) -> None:
+        """A provider that says nothing has not said it sends the parameter."""
+        httpx_mock.add_response(url=DOCUMENT_URL, json=document())
+
+        assert (await discover(ISSUER)).iss_parameter_supported is False
+
+
 class TestPreset:
     """Building a provider config from discovered metadata."""
 

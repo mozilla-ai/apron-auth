@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from apron_auth._claims import stated_boolean
 from apron_auth._clock import CLOCK_SKEW_SECONDS
 from apron_auth._credentials import refuse_plain_text
+from apron_auth._discovery import ServerMetadataMember
 from apron_auth._jwt import claim_refusal_reason, compact_claims, parse_compact
 from apron_auth._loop_lock import LoopLock
 from apron_auth._numbers import finite_number
@@ -294,13 +295,13 @@ class _TrustedIssuer:
         """
         document = await fetch_document(self._document_url, self._transport_factory, self._limits)
         require_openid_issuer(document, self._issuer)
-        member = "jwks_uri"
+        member = ServerMetadataMember.JWKS_URI
         return required_member_url(
             document,
-            key=member,
+            member=member,
             field="signing key set",
             # A URL read out of a document was never held to the issuer model's rule, so it is held to it here.
-            allow_insecure_http=_allows_plain_http(document.get(member), waived=self._plain_http_key_set),
+            allow_insecure_http=_allows_plain_http(document.get(member.value), waived=self._plain_http_key_set),
         )
 
     def _is_younger_than(self, moment: float | None, seconds: int) -> bool:

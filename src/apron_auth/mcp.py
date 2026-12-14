@@ -38,6 +38,7 @@ from apron_auth._discovery import (
     IssuerRefusalReason,
     MetadataListNotStringsError,
     NoTransportError,
+    ServerMetadataMember,
     discovery_client,
     require_declared_issuer,
     str_list,
@@ -342,29 +343,31 @@ async def discover(
                 assert_never(exc.reason)
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
 
-    authorize_url = _required_endpoint(server_meta, "authorization_endpoint", url_validator)
-    token_url = _required_endpoint(server_meta, "token_endpoint", url_validator)
-    registration_url = _optional_endpoint(server_meta, "registration_endpoint", url_validator)
-    revocation_url = _optional_endpoint(server_meta, "revocation_endpoint", url_validator)
+    authorize_url = _required_endpoint(server_meta, ServerMetadataMember.AUTHORIZATION_ENDPOINT, url_validator)
+    token_url = _required_endpoint(server_meta, ServerMetadataMember.TOKEN_ENDPOINT, url_validator)
+    registration_url = _optional_endpoint(server_meta, ServerMetadataMember.REGISTRATION_ENDPOINT, url_validator)
+    revocation_url = _optional_endpoint(server_meta, ServerMetadataMember.REVOCATION_ENDPOINT, url_validator)
 
     try:
-        code_challenge_methods = strict_str_list(server_meta, "code_challenge_methods_supported")
-        auth_methods = strict_str_list(server_meta, "token_endpoint_auth_methods_supported")
+        code_challenge_methods = strict_str_list(server_meta, ServerMetadataMember.CODE_CHALLENGE_METHODS_SUPPORTED)
+        auth_methods = strict_str_list(server_meta, ServerMetadataMember.TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED)
     except MetadataListNotStringsError as exc:
-        msg = f"authorization server metadata has a malformed {exc.key}"
+        msg = f"authorization server metadata has a malformed {exc.member.value}"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED) from exc
+    stated_iss_support = server_meta.get(ServerMetadataMember.AUTHORIZATION_RESPONSE_ISS_PARAMETER_SUPPORTED.value)
+    stated_cimd_support = server_meta.get(ServerMetadataMember.CLIENT_ID_METADATA_DOCUMENT_SUPPORTED.value)
     return ServerMetadata(
         authorize_url=authorize_url,
         token_url=token_url,
         registration_url=registration_url,
         revocation_url=revocation_url,
         # An advisory list that a server malforms should not fail discovery, so it is read leniently.
-        scopes_supported=str_list(server_meta.get("scopes_supported")),
+        scopes_supported=str_list(server_meta.get(ServerMetadataMember.SCOPES_SUPPORTED.value)),
         code_challenge_methods=code_challenge_methods,
         token_endpoint_auth_methods=auth_methods,
         issuer=auth_server,
-        iss_parameter_supported=server_meta.get("authorization_response_iss_parameter_supported") is True,
-        supports_cimd=server_meta.get("client_id_metadata_document_supported") is True,
+        iss_parameter_supported=stated_iss_support is True,
+        supports_cimd=stated_cimd_support is True,
         resource=resource,
     )
 
@@ -1134,7 +1137,9 @@ def _url_fault(*, caller_supplied: bool) -> tuple[type[OAuthError], FailureKind]
     return McpDiscoveryError, FailureKind.REFUSED
 
 
-def _required_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str:
+def _required_endpoint(
+    document: dict[str, Any], member: ServerMetadataMember, url_validator: UrlValidator | None
+) -> str:
     """Return the URL a required authorization server endpoint states.
 
     RFC 8414 section 2 requires the endpoint, so metadata stating no URL this library will use for it is
@@ -1155,20 +1160,22 @@ def _required_endpoint(document: dict[str, Any], member: str, url_validator: Url
         OAuthError: As a caller's own hook raised it.
     """
     # The member is required, so an omitted one, a null and an empty string are the same answer.
-    url = document.get(member)
+    url = document.get(member.value)
     if url is None or url == "":
-        msg = f"authorization server metadata states no {member}"
+        msg = f"authorization server metadata states no {member.value}"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
     # A value of another type states the member, so it is refused for what it is rather than as a URL
     # this library could not parse.
     if not isinstance(url, str):
-        msg = f"authorization server metadata states a {member} that is not a URL"
+        msg = f"authorization server metadata states a {member.value} that is not a URL"
         raise McpDiscoveryError(msg, kind=FailureKind.REFUSED)
-    _validate_url(url, url_validator, subject=member, caller_supplied=False)
+    _validate_url(url, url_validator, subject=member.value, caller_supplied=False)
     return url
 
 
-def _optional_endpoint(document: dict[str, Any], member: str, url_validator: UrlValidator | None) -> str | None:
+def _optional_endpoint(
+    document: dict[str, Any], member: ServerMetadataMember, url_validator: UrlValidator | None
+) -> str | None:
     """Return the URL an optional authorization server endpoint states, or ``None`` where it states none usable.
 
     RFC 8414 section 2 requires no such endpoint, so the metadata is complete without one. A value this
@@ -1188,25 +1195,25 @@ def _optional_endpoint(document: dict[str, Any], member: str, url_validator: Url
         The URL, or ``None`` where the member states none this library will use.
     """
     # A member the document states holds a value, so only an omitted member is silent.
-    if member not in document:
+    if member.value not in document:
         return None
-    url = document[member]
+    url = document[member.value]
     # A null and an empty string are what a serializer writes for a field it holds no value for, so
     # neither states a mistake an operator could correct. The spelling is named, because the line's one
     # job is to answer why this endpoint is absent.
     if url is None or url == "":
         spelling = "a null" if url is None else "an empty string"
-        logger.debug("MCP discovery: authorization server metadata states %s for %s", spelling, member)
+        logger.debug("MCP discovery: authorization server metadata states %s for %s", spelling, member.value)
         return None
     # A refusal's own text can name a caller's policy, so only the member is stated.
     refused = "MCP discovery: authorization server metadata states a %s this library will not use"
     if not isinstance(url, str):
-        logger.warning(refused, member)
+        logger.warning(refused, member.value)
         return None
     try:
-        _validate_url(url, url_validator, subject=member, caller_supplied=False)
+        _validate_url(url, url_validator, subject=member.value, caller_supplied=False)
     except OAuthError:
-        logger.warning(refused, member)
+        logger.warning(refused, member.value)
         return None
     return url
 
@@ -1476,7 +1483,7 @@ def _origin_issuer(document: dict[str, Any], origin: str) -> str:
     Returns:
         The declared issuer where it names ``origin``, and ``origin`` itself otherwise.
     """
-    issuer = document.get("issuer")
+    issuer = document.get(ServerMetadataMember.ISSUER.value)
     if not isinstance(issuer, str) or authority_credential(issuer) is not AuthorityCredential.ABSENT:
         return origin
     if has_query(issuer) or has_fragment(issuer) or urlsplit(issuer).path not in ("", "/"):
