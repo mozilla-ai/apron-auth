@@ -21,8 +21,8 @@ _WHOLE_REQUEST_REFUSAL = "request did not finish within the time allowed"
 class BoundedResponse:
     """One response and the body it stated, read under the limits in force.
 
-    A body past the limit is stated as no body at all rather than as the bytes read before it passed,
-    so a reader that takes the body for what arrived cannot mistake a refused body for an empty one.
+    A body that could not be read is stated as no body at all rather than as the bytes read before it
+    stopped, so a reader that takes the body for what arrived cannot mistake a partial body for an empty one.
 
     NOTE: The body is held here rather than on the response, which never reads its own content, so
     ``response.content`` and ``response.text`` state nothing about what arrived.
@@ -32,7 +32,8 @@ class BoundedResponse:
 
     Attributes:
         response: The response, for its status and its headers.
-        body: The body as it decoded, or ``None`` where the body passed the limit on one.
+        body: The body as it decoded, or ``None`` where the body passed the limit on one or could not
+            be read.
     """
 
     response: httpx.Response
@@ -100,6 +101,8 @@ async def within_request_limit(request: Awaitable[httpx.Response], limits: Reque
     The body is counted as it decodes and the read stops at the byte that passes the limit, so no more
     than the limit is retained however far a compressed body would expand. A body that passed the limit
     is reported rather than raised, because what an unreadable body means belongs to whoever reads it.
+    A body that could not be read is reported the same way where the status states a refusal, so a
+    refusal the other side stated reaches the caller that classifies it.
     One limit covers receiving the response and reading its body, which arrives after it.
 
     NOTE: The limit bounds what is retained, not what one decode step allocates. The HTTP client
@@ -118,8 +121,10 @@ async def within_request_limit(request: Awaitable[httpx.Response], limits: Reque
         The response and the body it stated.
 
     Raises:
-        httpx.TimeoutException: If the request and its body do not arrive within ``limits.request_seconds``.
-            Whatever else the request raises is left alone.
+        httpx.RequestError: If the body cannot be read under a success status. Under any other status the
+            body is reported as no body instead, so the status reaches the caller that classifies it.
+        httpx.TimeoutException: If the request and its body do not arrive within ``limits.request_seconds``,
+            whatever status arrived. Whatever else the request raises is left alone.
     """
     try:
         async with asyncio.timeout(limits.request_seconds):
@@ -135,6 +140,10 @@ async def within_request_limit(request: Awaitable[httpx.Response], limits: Reque
 async def _body_within_limit(response: httpx.Response, max_bytes: int) -> BoundedResponse:
     """Read the body of a streamed response, stopping at the byte that passes ``max_bytes``.
 
+    A status outside the success range states the failure to report, so a body that cannot be read
+    under one is stated as no body. A success status states no failure of its own, so a body that
+    cannot be read under one is raised.
+
     Args:
         response: The streamed response, whose body has not been read.
         max_bytes: The most decoded bytes to hold.
@@ -143,12 +152,24 @@ async def _body_within_limit(response: httpx.Response, max_bytes: int) -> Bounde
     of chunks the other side split the body into.
 
     Returns:
-        The response and the body it stated, which is ``None`` where the body passed the limit.
+        The response and the body it stated, which is ``None`` where the body passed the limit or could
+        not be read under a status outside the success range.
+
+    Raises:
+        httpx.RequestError: If the body cannot be read under a success status, whatever prevented the
+            read. The error is re-raised as it arrived, so it gains neither a chain nor a frame of this
+            library's own.
     """
     read = bytearray()
-    # NOTE: The caller closes the response, which releases the stream this abandons past the limit.
-    async for chunk in response.aiter_bytes():
-        if len(read) + len(chunk) > max_bytes:
-            return BoundedResponse(response, None)
-        read += chunk
+    try:
+        # NOTE: The caller closes the response, which releases the stream this abandons past the limit.
+        async for chunk in response.aiter_bytes():
+            if len(read) + len(chunk) > max_bytes:
+                return BoundedResponse(response, None)
+            read += chunk
+    except httpx.RequestError:
+        # NOTE: The error is not bound, because it holds the request, whose repr can state a credential.
+        if httpx.codes.is_success(response.status_code):
+            raise
+        return BoundedResponse(response, None)
     return BoundedResponse(response, bytes(read))

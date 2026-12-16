@@ -12,6 +12,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from pytest_httpx import HTTPXMock
+from support import FailingByteStream
 
 from apron_auth._discovery import IssuerNotDeclaredError
 from apron_auth.client import OAuthClient
@@ -589,6 +590,23 @@ class TestDiscover:
             await discover("https://mcp.example.com")
         assert exc_info.value.kind is FailureKind.SERVER_ERROR
         assert exc_info.value.retryable is True
+
+    @pytest.mark.parametrize("status", [404, 410])
+    async def test_a_not_found_whose_body_stops_arriving_still_states_no_document(self, status: int) -> None:
+        """A status that says the server serves no such document says it whatever became of the body."""
+
+        def factory(_url: str) -> httpx.AsyncBaseTransport:
+            async def handle(request: httpx.Request) -> httpx.Response:
+                if str(request.url) == _PRM_ROOT:
+                    return httpx.Response(200, json=_prm_payload())
+                return httpx.Response(status, stream=FailingByteStream(), headers={"content-type": "application/json"})
+
+            return httpx.MockTransport(handle)
+
+        with pytest.raises(McpDiscoveryError, match="is not published") as exc_info:
+            await discover("https://mcp.example.com", transport_factory=factory)
+        assert exc_info.value.kind is FailureKind.REJECTED
+        assert exc_info.value.retryable is False
 
     @pytest.mark.parametrize(
         ("status", "kind", "fault"),

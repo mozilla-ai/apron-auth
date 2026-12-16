@@ -12,7 +12,7 @@ from apron_auth.models import Provider
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
 
-# A success status every revocation handler reads as the token revoked, unless its provider is named below.
+# A success status. A revocation handler reads it as the token revoked, unless its provider is named below.
 ANY_SUCCESS_STATUS = 200
 
 # The providers whose own handler reads a narrower set, because each provider documents its own statuses
@@ -89,6 +89,41 @@ class LazyByteStream(httpx.AsyncByteStream):
         self.closed = True
 
 
+class FailingByteStream(httpx.AsyncByteStream):
+    """A response body that fails partway through, as a connection lost mid-body does.
+
+    Attributes:
+        closed: Whether the body was released, which a reader that stops before the end must do.
+    """
+
+    def __init__(self, chunks: Sequence[bytes] = ()) -> None:
+        """Create the body.
+
+        Args:
+            chunks: The chunks to yield before failing, in order.
+        """
+        self._chunks = chunks
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        """Yield each chunk in turn, then fail as a lost connection does.
+
+        Yields:
+            The next chunk.
+
+        Raises:
+            httpx.ReadError: Once every chunk has been yielded.
+        """
+        for chunk in self._chunks:
+            yield chunk
+        msg = "the body did not arrive whole"
+        raise httpx.ReadError(msg)
+
+    async def aclose(self) -> None:
+        """Release the body, which holds nothing to release but records that it was asked."""
+        self.closed = True
+
+
 class LazyBodyTransport(httpx.AsyncBaseTransport):
     """A transport answering every request with one lazily yielded body, holding what it answered with.
 
@@ -98,15 +133,23 @@ class LazyBodyTransport(httpx.AsyncBaseTransport):
         answered: Each response this answered with, in order.
     """
 
-    def __init__(self, stream: LazyByteStream, *, headers: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        stream: httpx.AsyncByteStream,
+        *,
+        headers: Mapping[str, str] | None = None,
+        status: int = ANY_SUCCESS_STATUS,
+    ) -> None:
         """Create the transport.
 
         Args:
             stream: The body every response states.
             headers: The headers every response states.
+            status: The status every response states.
         """
         self._stream = stream
         self._headers = dict(headers or {"content-type": "application/json"})
+        self._status = status
         self.answered: list[httpx.Response] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -118,6 +161,6 @@ class LazyBodyTransport(httpx.AsyncBaseTransport):
         Returns:
             The response, whose body has not been read.
         """
-        response = httpx.Response(200, headers=self._headers, stream=self._stream)
+        response = httpx.Response(self._status, headers=self._headers, stream=self._stream)
         self.answered.append(response)
         return response
