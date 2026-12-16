@@ -1324,10 +1324,9 @@ class _OAuthClientBase:
             return body
         except _StatedOAuthError:
             # An OAuth error body, which an endpoint may send with any status.
-            error_code = self._stated_error_code(answer, data)
+            kind, error_code = self._failure_of_token_response(answer, data)
             status_code = answer.response.status_code if answer is not None else None
-            kind = self._kind_for_token_response(answer, error_code)
-            if status_code is not None and httpx.codes.is_error(status_code):
+            if status_code is not None and not httpx.codes.is_success(status_code):
                 description = status_failure(status_code).description
             else:
                 # An error body can arrive with a status that describes no failure of its own.
@@ -1340,9 +1339,8 @@ class _OAuthClientBase:
             )
         except httpx.HTTPStatusError as exc:
             # An error status stating no OAuth error of its own.
-            # The body may still carry an OAuth error code, which then decides the kind.
-            error_code = self._stated_error_code(answer, data)
-            kind = self._kind_for_token_response(answer, error_code)
+            # The body may still carry an OAuth error code, which refines a rejection.
+            kind, error_code = self._failure_of_token_response(answer, data)
             status = status_failure(exc.response.status_code)
             failure = _TokenEndpointError(
                 status.description, kind, error_code=error_code, refused_response=_object_body(answer)
@@ -1360,26 +1358,33 @@ class _OAuthClientBase:
         # This raise stays outside the except block, where Python would set __context__ to the caught error.
         raise failure
 
-    def _kind_for_token_response(self, answer: BoundedResponse | None, error_code: str) -> FailureKind:
-        """Return the kind of a failed token-endpoint response.
+    def _failure_of_token_response(
+        self, answer: BoundedResponse | None, sent: Mapping[str, str | SecretStr]
+    ) -> tuple[FailureKind, str]:
+        """Return the kind of a failed token-endpoint response, and the error code to report with it.
 
-        A response stating a temporary condition is retryable whatever code the body carries.
-        Otherwise the code decides. RFC 6749 section 5.2 defines every token-endpoint code as a fault
-        in the request as sent, so only a code in the retryable set, such as ``temporarily_unavailable``,
-        may pass later.
+        Only a rejection the other side made defers to the code its body states.
+        A refusal is this library's own decision and a server error is the other side asking to be
+        called again, and a body refines neither.
+        RFC 6749 section 5.2 defines every token-endpoint code as a fault in the request as sent,
+        so only a code in the retryable set, such as ``temporarily_unavailable``, may pass later.
+
+        NOTE: A refusal reports no code. A code the kind did not consult would state a verdict on the
+        request that the other side never reached.
 
         Args:
             answer: The response the endpoint answered with, or ``None`` when none arrived.
-            error_code: The error code the response stated, or an empty string when it stated none
-                in the shape a code takes.
+            sent: The form fields the request sent.
 
         Returns:
-            The kind.
+            The kind, and the error code to report, which is empty where the response states none to
+            report or where this library refused the response itself.
         """
-        status_kind = response_failure(answer.response).kind if answer is not None else None
-        if status_kind is FailureKind.SERVER_ERROR or not error_code:
-            return FailureKind.REJECTED if status_kind is None else status_kind
-        return FailureKind.SERVER_ERROR if error_code in self._retryable_error_codes else FailureKind.REJECTED
+        error_code = self._stated_error_code(answer, sent)
+        kind = response_failure(answer.response).kind if answer is not None else FailureKind.REJECTED
+        if kind is FailureKind.REJECTED and error_code:
+            kind = FailureKind.SERVER_ERROR if error_code in self._retryable_error_codes else FailureKind.REJECTED
+        return kind, "" if kind is FailureKind.REFUSED else error_code
 
     def _parse_token_response(self, data: dict[str, Any], context: dict[str, Any] | None = None) -> FreshTokenSet:
         """Parse a token endpoint response into a fresh token set.
