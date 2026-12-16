@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from pydantic import SecretStr
-from support import LazyBodyTransport, LazyByteStream
+from support import FailingByteStream, LazyBodyTransport, LazyByteStream
 
 from apron_auth._http_errors import http_failure
 from apron_auth._limits import BoundedResponse, httpx_timeout, within_request_limit
@@ -140,6 +140,29 @@ class TestWithinRequestLimit:
             answer = await self._answer(client, RequestLimits(max_body_bytes=128))
 
             assert answer.body is None
+            assert answer.response.is_closed
+            assert stream.closed
+
+    async def test_an_error_status_survives_a_body_that_does_not_arrive(self) -> None:
+        """A refusal the other side already stated is the failure, whatever became of the body."""
+        async with self._client(LazyBodyTransport(FailingByteStream(), status=400)) as client:
+            answer = await self._answer(client, RequestLimits())
+
+        assert answer.response.status_code == 400
+        assert answer.body is None
+
+    async def test_a_success_status_leaves_a_body_that_does_not_arrive_raised(self) -> None:
+        """A success states no failure, so the failed read is the only failure there is to report."""
+        async with self._client(LazyBodyTransport(FailingByteStream(), status=200)) as client:
+            with pytest.raises(httpx.ReadError):
+                await self._answer(client, RequestLimits())
+
+    async def test_the_response_is_closed_when_the_body_does_not_arrive(self) -> None:
+        stream = FailingByteStream([b'{"err'])
+
+        async with self._client(LazyBodyTransport(stream, status=400)) as client:
+            answer = await self._answer(client, RequestLimits())
+
             assert answer.response.is_closed
             assert stream.closed
 

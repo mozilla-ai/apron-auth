@@ -18,6 +18,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from pytest_httpx import HTTPXMock
+from support import FailingByteStream, LazyBodyTransport
 
 from apron_auth._clock import CLOCK_SKEW_SECONDS
 from apron_auth.client import (
@@ -2668,6 +2669,44 @@ class TestRefreshToken:
         assert exc_info.value.kind is FailureKind.REFUSED
         assert exc_info.value.__cause__ is None
         assert exc_info.value.__context__ is None
+
+    @pytest.mark.parametrize(
+        ("status", "kind", "retryable"),
+        [
+            (400, FailureKind.REJECTED, False),
+            (401, FailureKind.REJECTED, False),
+            (429, FailureKind.SERVER_ERROR, True),
+            (503, FailureKind.SERVER_ERROR, True),
+        ],
+    )
+    async def test_refresh_keeps_an_error_status_when_the_body_does_not_arrive(
+        self, status: int, kind: FailureKind, retryable: bool
+    ) -> None:
+        """A grant the endpoint refused stays refused, so a caller does not present it again."""
+
+        def failing(url: str) -> httpx.AsyncBaseTransport:
+            return LazyBodyTransport(FailingByteStream(), status=status)
+
+        client = OAuthClient(config=_make_config(), transport_factory=failing)
+        with pytest.raises(TokenRefreshError) as exc_info:
+            await client.refresh_token(refresh_token=SecretToken("some-refresh"))
+        assert str(exc_info.value) == f"HTTP {status}"
+        assert exc_info.value.kind is kind
+        assert exc_info.value.retryable is retryable
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.__context__ is None
+
+    async def test_refresh_reports_a_success_whose_body_does_not_arrive_as_unreachable(self) -> None:
+        """A success states no refusal, so the failed read is the only failure there is to report."""
+
+        def failing(url: str) -> httpx.AsyncBaseTransport:
+            return LazyBodyTransport(FailingByteStream(), status=200)
+
+        client = OAuthClient(config=_make_config(), transport_factory=failing)
+        with pytest.raises(TokenRefreshError) as exc_info:
+            await client.refresh_token(refresh_token=SecretToken("some-refresh"))
+        assert exc_info.value.kind is FailureKind.UNREACHABLE
+        assert exc_info.value.retryable is True
 
     async def test_refresh_reports_a_failure_before_any_response_as_unexpected(self) -> None:
         """Only a response that arrived can have an unreadable body, so an earlier fault is not one."""
