@@ -2456,6 +2456,34 @@ class TestRefreshToken:
         assert exc_info.value.kind is FailureKind.REJECTED
         assert exc_info.value.retryable is False
 
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [
+            (301, "temporarily_unavailable"),
+            (302, "temporarily_unavailable"),
+            (302, "invalid_grant"),
+            (303, "server_error"),
+            (307, "temporarily_unavailable"),
+            (308, "invalid_grant"),
+        ],
+    )
+    async def test_refresh_redirect_is_refused_whatever_its_body_states(
+        self, httpx_mock: HTTPXMock, status: int, code: str
+    ) -> None:
+        """This library follows no redirect, so its own refusal stands and the body refines nothing.
+
+        The code is not reported either. An endpoint that redirects never reached the grant, so a caller
+        reading ``invalid_grant`` as a dead grant would discard a refresh token that is still live.
+        """
+        httpx_mock.add_response(url="https://provider.example.com/token", status_code=status, json={"error": code})
+        client = OAuthClient(config=_make_config())
+        with pytest.raises(TokenRefreshError) as exc_info:
+            await client.refresh_token(refresh_token=SecretToken("some-refresh"))
+        assert str(exc_info.value) == f"HTTP {status}"
+        assert exc_info.value.kind is FailureKind.REFUSED
+        assert exc_info.value.retryable is False
+        assert exc_info.value.error_code == ""
+
     @pytest.mark.parametrize("code", ["server_error", "temporarily_unavailable"])
     async def test_refresh_server_side_error_code_may_be_retried(self, httpx_mock: HTTPXMock, code: str) -> None:
         httpx_mock.add_response(url="https://provider.example.com/token", status_code=500, json={"error": code})
@@ -2561,6 +2589,24 @@ class TestRefreshToken:
             )
         assert exc_info.value.kind is FailureKind.REJECTED
         assert exc_info.value.error_code == "invalid_grant"
+        assert exc_info.value.retryable is False
+
+    async def test_exchange_classifies_a_redirect_like_refresh(self, httpx_mock: HTTPXMock) -> None:
+        """Both grants send the same token request, so one rule covers the redirect either of them meets."""
+        httpx_mock.add_response(
+            url="https://provider.example.com/token",
+            status_code=302,
+            json={"error": "temporarily_unavailable"},
+        )
+        config = _make_config()
+        client = OAuthClient(config=config)
+        _, pending = await client.get_authorization_url(redirect_uri="https://app.example.com/cb")
+        with pytest.raises(TokenExchangeError) as exc_info:
+            await client.exchange_code(
+                AuthorizationCallback(code=SecretToken("some-code"), state=pending.state), pending_state=pending
+            )
+        assert str(exc_info.value) == "HTTP 302"
+        assert exc_info.value.kind is FailureKind.REFUSED
         assert exc_info.value.retryable is False
 
     async def test_exchange_classifies_an_outage_like_refresh(self, httpx_mock: HTTPXMock) -> None:
