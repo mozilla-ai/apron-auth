@@ -119,15 +119,29 @@ class _MetadataFault(Enum):
 
 
 class _MetadataOutcome(NamedTuple):
-    """Why a metadata fetch has no document, and what that says about a retry.
+    """What one candidate URL showed when it yielded no metadata document.
 
     Attributes:
-        fault: What a candidate URL showed.
-        kind: What the fault says about a retry.
+        fault: What the candidate showed.
+        kind: What that candidate's failure says about a retry of it.
     """
 
     fault: _MetadataFault
     kind: FailureKind
+
+
+class _MetadataReport(NamedTuple):
+    """What a metadata fetch reports where no candidate yielded a document.
+
+    Attributes:
+        fault: What the fetch reports about the document.
+        kind: What went wrong at the candidate whose fault is reported.
+        retryable: Whether the same fetch may succeed later.
+    """
+
+    fault: _MetadataFault
+    kind: FailureKind
+    retryable: bool
 
 
 class _Candidate(NamedTuple, Generic[_Declares]):
@@ -297,7 +311,7 @@ async def discover(
         prm_document,
         reads=_declared_service,
     )
-    if isinstance(fetched, _MetadataOutcome):
+    if isinstance(fetched, _MetadataReport):
         raise _no_document_error(prm_document, fetched)
     auth_server = fetched.read.authorization_server
     resource = fetched.read.resource
@@ -311,7 +325,7 @@ async def discover(
         asm_document,
         reads=_reads_nothing,
     )
-    if isinstance(fetched_server_meta, _MetadataOutcome):
+    if isinstance(fetched_server_meta, _MetadataReport):
         raise _no_document_error(asm_document, fetched_server_meta)
     server_meta = fetched_server_meta.document
     try:
@@ -1387,30 +1401,29 @@ def _asm_candidates(auth_server: str) -> list[_Candidate[None]]:
     return [_Candidate(url, caller_supplied=False, is_hint=False, must_declare=None) for url in urls]
 
 
-def _reported_outcome(observed: Sequence[_MetadataOutcome]) -> _MetadataOutcome:
-    """Return the outcome a metadata fetch reports, given what each candidate showed.
+def _metadata_report(observed: Sequence[_MetadataOutcome]) -> _MetadataReport:
+    """Return what a metadata fetch reports, given what each candidate showed.
 
-    A retryable outcome decides, because the fallback locations answer a client error as a rule.
-    An outage must not be hidden by one of them.
-    Among the outcomes that are not retryable, the highest-ranked fault decides.
-    The first candidate to show the deciding fault is the one reported.
-    An empty sequence reports that no candidate could be fetched.
+    The reported fault is the highest-ranked one observed, because it says the most about the document.
+    Where several candidates showed that fault, the kind comes from one that invited a retry,
+    or from the first of them where none did.
+    The fetch is retryable where any candidate invited a retry.
+    A fetch that tried no candidate reports that the document could not be fetched, and invites no retry.
+
+    NOTE: The reported kind may deny a retry that the fetch itself invites. The kind comes from one
+    candidate and the retryability from all of them, so the two can disagree.
 
     Args:
         observed: What each candidate showed, in the order they were tried.
 
-    NOTE: A retryable outcome decides although its own fault may say least about the document. A
-    not-found that names a time to come back is reported over a document that did not decode.
-
     Returns:
-        The outcome to report.
+        The fault to report, the kind at the candidate that showed it, and whether to come back.
     """
     if not observed:
-        return _MetadataOutcome(_MetadataFault.UNAVAILABLE, FailureKind.REFUSED)
-    retryable = next((outcome for outcome in observed if outcome.kind.retryable), None)
-    if retryable is not None:
-        return retryable
-    return max(observed, key=lambda outcome: outcome.fault.rank)
+        return _MetadataReport(_MetadataFault.UNAVAILABLE, FailureKind.REFUSED, retryable=False)
+    reported = max(observed, key=lambda outcome: (outcome.fault.rank, outcome.kind.retryable))
+    comeback = any(outcome.kind.retryable for outcome in observed)
+    return _MetadataReport(reported.fault, reported.kind, retryable=comeback)
 
 
 def _origin(url: str) -> str:
@@ -1442,17 +1455,17 @@ def _origin(url: str) -> str:
     return f"{scheme}://{authority}"
 
 
-def _no_document_error(what: str, outcome: _MetadataOutcome) -> McpDiscoveryError:
+def _no_document_error(what: str, report: _MetadataReport) -> McpDiscoveryError:
     """Return the error for a metadata fetch that yielded no document.
 
     Args:
         what: The document that was fetched.
-        outcome: What the fetch showed.
+        report: What the fetch reports.
 
     Returns:
-        The error naming the document and the fault that says most about it.
+        The error naming the document and the fault reported about it, and stating whether to come back.
     """
-    return McpDiscoveryError(f"{what} {outcome.fault.value}", kind=outcome.kind)
+    return McpDiscoveryError(f"{what} {report.fault.value}", kind=report.kind, retryable=report.retryable)
 
 
 def _costs_only_its_turn(candidate: _Candidate[Any], what: str) -> bool:
@@ -1483,14 +1496,15 @@ async def _fetch_first_metadata(
     what: str,
     *,
     reads: Callable[[dict[str, Any], _Declares, UrlValidator | None], _Reads],
-) -> _FetchedMetadata[_Declares, _Reads] | _MetadataOutcome:
+) -> _FetchedMetadata[_Declares, _Reads] | _MetadataReport:
     """Fetch the first candidate URL that yields a JSON object, or state why none did.
 
     Tries each URL in order through a per-URL client from ``transport_factory``,
-    skipping request errors, non-200 responses, and non-object bodies. A hint that
-    cannot be used at all loses its turn the same way, whatever made it unusable,
-    so one hint cannot decide the whole fetch. Each skip is logged at debug with a
-    non-sensitive reason.
+    skipping request errors, non-200 responses, and non-object bodies.
+    A hint that cannot be used at all loses its turn instead of ending the fetch,
+    whatever made it unusable, so it contributes nothing to what the fetch reports.
+    A hint that answers counts as a candidate like any other.
+    Each skip is logged at debug with a non-sensitive reason.
 
     Args:
         candidates: The URLs to try, in order, each with its source.
@@ -1506,7 +1520,7 @@ async def _fetch_first_metadata(
     Returns:
         The first candidate's body that is a JSON object, with what the candidate that served it holds
         the document to and what ``reads`` read from it, or, where no candidate yielded one, the fault
-        that says most about the document and what it says about a retry.
+        reported about the document and whether to come back.
 
     Raises:
         ConfigurationError: If a candidate the caller chose, and that is no hint, cannot be used.
@@ -1567,4 +1581,4 @@ async def _fetch_first_metadata(
                 return _FetchedMetadata(payload, candidate.must_declare, read)
             logger.debug("MCP discovery: %s returned a non-object JSON body", what)
             observed.append(unreadable)
-    return _reported_outcome(observed)
+    return _metadata_report(observed)
